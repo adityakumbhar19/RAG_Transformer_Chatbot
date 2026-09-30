@@ -1,0 +1,8 @@
+pymupdf
+chromadb
+sentence-transformers
+langchain-text-splitters
+transformers
+torch
+accelerate
+streamlit
