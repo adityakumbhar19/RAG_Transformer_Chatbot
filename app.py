@@ -5,115 +5,132 @@ import config
 from ingest import ingest_pdf
 from rag import retrieve, stream_answer
 
-st.set_page_config(page_title="PDF Q&A", page_icon="📄", layout="wide")
+st.set_page_config(page_title="RAG", page_icon="📄", layout="wide")
 
 # ---------------------------------------------------------------------------
-# Sky-blue theme — every color is explicit (never inherited from browser/
-# Streamlit dark mode), so text is always readable regardless of the user's
-# system theme.
+# ChatGPT-style dark theme — colors match ChatGPT's actual palette:
+#   #202123  sidebar / darkest panel
+#   #343541  main chat background
+#   #444654  assistant message background (slightly lighter stripe)
+#   #40414F  input box background
+#   #10A37F  accent green (ChatGPT's signature color)
+#   #ECECF1  primary text (off-white)
+#   #8E8EA0  secondary/muted text
+# Every color is explicit so nothing depends on the browser's theme.
 # ---------------------------------------------------------------------------
 st.markdown("""
 <style>
 .stApp {
-    background: #F0F9FF;
+    background: #343541;
 }
 section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #0EA5E9 0%, #0284C7 100%);
+    background: #202123;
+    border-right: 1px solid #4D4D4F;
 }
 section[data-testid="stSidebar"] * {
-    color: #FFFFFF !important;
+    color: #ECECF1 !important;
 }
 section[data-testid="stSidebar"] .stButton>button {
-    background: #FFFFFF !important;
-    color: #0284C7 !important;
+    background: #10A37F !important;
+    color: #FFFFFF !important;
     border: none;
-    border-radius: 10px;
+    border-radius: 8px;
     font-weight: 600;
 }
 section[data-testid="stSidebar"] .stButton>button:hover {
-    background: #E0F2FE !important;
+    background: #0E8F6F !important;
 }
 section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
-    background: rgba(255,255,255,0.12);
+    background: #2A2B32;
+    border: 1px dashed #565869;
+}
+section[data-testid="stSidebar"] hr {
+    border-color: #4D4D4F;
 }
 
+/* Hero header */
 .hero {
-    background: linear-gradient(90deg, #38BDF8, #0284C7);
+    background: #444654;
     padding: 24px 28px;
-    border-radius: 16px;
+    border-radius: 12px;
     margin-bottom: 20px;
-    box-shadow: 0 4px 14px rgba(2,132,199,0.25);
+    border: 1px solid #565869;
 }
-.hero h1 { color: #FFFFFF; margin: 0; font-size: 30px; }
-.hero p  { color: #E0F2FE; margin: 6px 0 0 0; font-size: 15px; }
+.hero h1 { color: #ECECF1; margin: 0; font-size: 28px; }
+.hero p  { color: #ACACBE; margin: 6px 0 0 0; font-size: 15px; }
 
+/* Default text everywhere in main area */
 .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5,
 .stApp p, .stApp label, .stApp span, .stApp div {
-    color: #0F172A;
+    color: #ECECF1;
 }
 
 /* Suggestion buttons (main area) */
 .stApp .stButton>button {
-    border-radius: 10px;
-    border: 1.5px solid #7DD3FC !important;
-    background: #FFFFFF !important;
-    color: #0369A1 !important;
-    font-weight: 600;
+    border-radius: 8px;
+    border: 1px solid #565869 !important;
+    background: #40414F !important;
+    color: #ECECF1 !important;
+    font-weight: 500;
 }
 .stApp .stButton>button:hover {
-    background: #38BDF8 !important;
+    background: #10A37F !important;
+    border-color: #10A37F !important;
     color: #FFFFFF !important;
-    border-color: #38BDF8 !important;
-}
-section[data-testid="stSidebar"] .stButton>button:hover {
-    color: #0284C7 !important;
 }
 
-/* --- Chat bubbles: fully explicit colors, no theme inheritance --- */
+/* --- Chat bubbles, ChatGPT-style: alternating stripes, full width --- */
 div[data-testid="stChatMessage"] {
-    background: #FFFFFF !important;
-    border: 1px solid #BAE6FD;
-    border-radius: 14px !important;
-    padding: 6px 10px;
-    margin-bottom: 10px;
-    box-shadow: 0 1px 4px rgba(2,132,199,0.08);
+    background: #343541 !important;
+    border: none !important;
+    border-bottom: 1px solid #4D4D4F;
+    border-radius: 0 !important;
+    padding: 14px 10px;
+    margin-bottom: 0;
+}
+div[data-testid="stChatMessage"]:has(div[data-testid="stChatMessageAvatarAssistant"]) {
+    background: #444654 !important;
 }
 div[data-testid="stChatMessage"] p,
 div[data-testid="stChatMessage"] span,
 div[data-testid="stChatMessage"] div,
 div[data-testid="stChatMessage"] li {
-    color: #0F172A !important;
-}
-div[data-testid="stChatMessage"]:has(div[data-testid="stChatMessageAvatarUser"]) {
-    background: #E0F2FE !important;
+    color: #ECECF1 !important;
 }
 
 /* Sources expander */
 div[data-testid="stExpander"] {
-    background: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 10px;
+    background: #2A2B32;
+    border: 1px solid #565869;
+    border-radius: 8px;
 }
 div[data-testid="stExpander"] p,
 div[data-testid="stExpander"] span,
 div[data-testid="stExpander"] div {
-    color: #0F172A !important;
+    color: #D1D5DB !important;
+}
+div[data-testid="stExpander"] summary {
+    color: #ECECF1 !important;
 }
 
 /* Chat input box */
 div[data-testid="stChatInput"] {
-    background: #FFFFFF !important;
-    border: 1.5px solid #38BDF8 !important;
-    border-radius: 14px !important;
+    background: #40414F !important;
+    border: 1px solid #565869 !important;
+    border-radius: 12px !important;
 }
 div[data-testid="stChatInput"] textarea {
-    color: #0F172A !important;
+    color: #ECECF1 !important;
+}
+div[data-testid="stChatInput"] textarea::placeholder {
+    color: #8E8EA0 !important;
 }
 
 .badge {
     display: inline-block;
-    background: rgba(255,255,255,0.2);
-    color: #FFFFFF !important;
+    background: #2A2B32;
+    color: #10A37F !important;
+    border: 1px solid #10A37F;
     padding: 3px 10px;
     border-radius: 999px;
     font-size: 12px;
@@ -148,8 +165,8 @@ if "pending_question" not in st.session_state:
 # Sidebar
 # ---------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("## 📄 PDF RAG")
-    st.caption("Local & free — powered by Hugging Face")
+    st.markdown("## 📄")
+    st.caption("RAG using Hugging Face Models, ChromaDB, and Streamlit")
     st.divider()
 
     st.markdown("### 📤 Add PDFs")
@@ -179,7 +196,7 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 st.markdown("""
 <div class="hero">
-    <h1>💬 Ask Your PDFs Anything</h1>
+    <h1>💬 RAG based Chat Bot</h1>
     <p>Upload a document, click Ingest, then ask a question or tap a suggestion below.</p>
 </div>
 """, unsafe_allow_html=True)
