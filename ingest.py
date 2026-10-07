@@ -14,22 +14,41 @@ splitter = RecursiveCharacterTextSplitter(
 )
 
 
-def ingest_pdf(path: Path) -> int:
+def ingest_pdf(path: Path, progress_cb=None) -> int:
+    """Parses, chunks, embeds, and stores one PDF.
+
+    progress_cb(stage, current, total) is called during long steps so a UI
+    can show real progress on big, many-page files instead of one frozen
+    spinner. stage is one of: "pages", "embed", "done".
+    """
     col = get_collection()
     col.delete(where={"source": path.name})  # re-ingest safely, no duplicates
 
+    pages = extract_pages(path)
     ids, docs, metas = [], [], []
-    for page in extract_pages(path):
+    for i, page in enumerate(pages):
         for j, chunk in enumerate(splitter.split_text(page["text"])):
             ids.append(f"{path.name}-p{page['page']}-c{j}")
             docs.append(chunk)
             metas.append({"source": path.name, "page": page["page"]})
+        if progress_cb:
+            progress_cb("pages", i + 1, len(pages))
 
     if not docs:
+        if progress_cb:
+            progress_cb("done", 0, 0)
         print(f"  ! No text found in {path.name} (scanned? you need OCR)")
         return 0
 
-    col.add(ids=ids, documents=docs, embeddings=embed_documents(docs), metadatas=metas)
+    def _embed_progress(done, total):
+        if progress_cb:
+            progress_cb("embed", done, total)
+
+    embeddings = embed_documents(docs, progress_cb=_embed_progress)
+    col.add(ids=ids, documents=docs, embeddings=embeddings, metadatas=metas)
+
+    if progress_cb:
+        progress_cb("done", len(docs), len(docs))
     return len(docs)
 
 
@@ -37,6 +56,14 @@ if __name__ == "__main__":
     paths = [Path(p) for p in sys.argv[1:]] or sorted(config.PDF_DIR.glob("*.pdf"))
     if not paths:
         print(f"No PDFs found. Put files in {config.PDF_DIR}/")
+
+    def _cli_progress(stage, current, total):
+        if stage == "pages":
+            print(f"  parsing page {current}/{total}", end="\r")
+        elif stage == "embed":
+            print(f"  embedding batch {current}/{total}", end="\r")
+
     for p in paths:
         print(f"Ingesting {p.name} ...")
-        print(f"  -> {ingest_pdf(p)} chunks")
+        n = ingest_pdf(p, progress_cb=_cli_progress)
+        print(f"  -> {n} chunks" + " " * 20)
