@@ -2,6 +2,7 @@
 import queue
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import streamlit as st
@@ -11,7 +12,7 @@ from ingest import ingest_pdf
 from rag import retrieve, stream_answer
 from store import list_sources, delete_source
 
-st.set_page_config(page_title="Cognis", page_icon="", layout="wide")
+st.set_page_config(page_title="Cognis", page_icon="🧠", layout="wide", initial_sidebar_state="expanded")
 
 # ---------------------------------------------------------------------------
 # ChatGPT-style dark theme
@@ -21,11 +22,18 @@ st.markdown("""
 .stApp { background: #343541; }
 section[data-testid="stSidebar"] { background: #202123; border-right: 1px solid #4D4D4F; }
 section[data-testid="stSidebar"] * { color: #ECECF1 !important; }
+
+/* Default sidebar buttons: plain, neutral, ChatGPT-style — no color fill */
 section[data-testid="stSidebar"] .stButton>button {
-    background: #10A37F !important; color: #FFFFFF !important;
-    border: none; border-radius: 8px; font-weight: 600;
+    background: transparent !important;
+    color: #ECECF1 !important;
+    border: 1px solid #4D4D4F !important;
+    border-radius: 8px;
+    font-weight: 500;
+    text-align: left !important;
+    justify-content: flex-start !important;
 }
-section[data-testid="stSidebar"] .stButton>button:hover { background: #0E8F6F !important; }
+section[data-testid="stSidebar"] .stButton>button:hover { background: #2A2B32 !important; }
 section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
     background: #2A2B32; border: 1px dashed #565869;
 }
@@ -41,12 +49,13 @@ section[data-testid="stSidebar"] hr { border-color: #4D4D4F; }
 .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5,
 .stApp p, .stApp label, .stApp span, .stApp div { color: #ECECF1; }
 
+/* Main-area buttons (suggested questions): plain neutral, subtle hover */
 .stApp .stButton>button {
     border-radius: 8px; border: 1px solid #565869 !important;
     background: #40414F !important; color: #ECECF1 !important; font-weight: 500;
 }
 .stApp .stButton>button:hover {
-    background: #10A37F !important; border-color: #10A37F !important; color: #FFFFFF !important;
+    background: #4D4E5A !important; border-color: #6B6C7B !important;
 }
 
 div[data-testid="stChatMessage"] {
@@ -72,8 +81,8 @@ div[data-testid="stChatInput"] textarea { color: #ECECF1 !important; }
 div[data-testid="stChatInput"] textarea::placeholder { color: #8E8EA0 !important; }
 
 .badge {
-    display: inline-block; background: #2A2B32; color: #10A37F !important;
-    border: 1px solid #10A37F; padding: 3px 10px; border-radius: 999px;
+    display: inline-block; background: #2A2B32; color: #ECECF1 !important;
+    border: 1px solid #565869; padding: 3px 10px; border-radius: 999px;
     font-size: 12px; font-weight: 600; margin-right: 6px; margin-bottom: 4px;
 }
 .doc-row {
@@ -88,6 +97,36 @@ div[data-testid="stChatInput"] textarea::placeholder { color: #8E8EA0 !important
     letter-spacing: 0.3px;
     padding: 2px 0 6px 0;
 }
+
+/* "+ New chat" button: plain outlined, no fill — matches ChatGPT */
+.newchat-btn button {
+    background: transparent !important;
+    border: 1px solid #565869 !important;
+}
+.newchat-btn button:hover { background: #2A2B32 !important; }
+
+/* Recent chat list items: no border, no fill by default — just text.
+   Only the active chat gets a subtle grey background, same as ChatGPT. */
+section[data-testid="stSidebar"] .chat-item button,
+section[data-testid="stSidebar"] .chat-item-active button {
+    background: transparent !important;
+    border: none !important;
+    text-align: left !important;
+    justify-content: flex-start !important;
+    font-weight: 400 !important;
+    color: #C5C5D2 !important;
+    padding: 6px 8px !important;
+    box-shadow: none !important;
+}
+section[data-testid="stSidebar"] .chat-item button:hover {
+    background: #2A2B32 !important;
+    color: #ECECF1 !important;
+}
+section[data-testid="stSidebar"] .chat-item-active button {
+    background: #343541 !important;
+    color: #ECECF1 !important;
+    font-weight: 400 !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -101,12 +140,37 @@ SUGGESTED_QUESTIONS = [
 ]
 
 # ---------------------------------------------------------------------------
-# Session state
+# Session state — multiple chats, ChatGPT-style
 # ---------------------------------------------------------------------------
-if "history" not in st.session_state:
-    st.session_state.history = []
+def _new_chat_id() -> str:
+    return str(uuid.uuid4())
+
+
+if "chats" not in st.session_state:
+    # {chat_id: {"title": str, "history": [(role, text, hits), ...]}}
+    first_id = _new_chat_id()
+    st.session_state.chats = {first_id: {"title": "New chat", "history": []}}
+    st.session_state.current_chat_id = first_id
 if "pending_question" not in st.session_state:
     st.session_state.pending_question = None
+
+
+def current_chat() -> dict:
+    return st.session_state.chats[st.session_state.current_chat_id]
+
+
+def start_new_chat():
+    # If you're already sitting on an empty, unused chat, just stay on it
+    # instead of piling up multiple blank chats behind the scenes.
+    if not current_chat()["history"]:
+        return
+    new_id = _new_chat_id()
+    st.session_state.chats[new_id] = {"title": "New chat", "history": []}
+    st.session_state.current_chat_id = new_id
+
+
+def switch_chat(chat_id: str):
+    st.session_state.current_chat_id = chat_id
 if "ingest_queue" not in st.session_state:
     st.session_state.ingest_queue = None       # queue.Queue, set when a job starts
 if "ingest_thread" not in st.session_state:
@@ -181,6 +245,31 @@ with st.sidebar:
     st.markdown('<div class="brand">🧠 Cognis</div>', unsafe_allow_html=True)
     st.divider()
 
+    st.markdown('<div class="newchat-btn">', unsafe_allow_html=True)
+    if st.button("➕  New chat", use_container_width=True):
+        start_new_chat()
+        st.rerun()
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    # --- Previous chats list (ChatGPT-style), newest first.
+    # Only chats that actually have a message show up here — an empty,
+    # just-started chat stays off the list until you send its first
+    # message, same as ChatGPT. This avoids a duplicate "New chat" entry
+    # sitting under the New Chat button itself.
+    chat_ids = list(st.session_state.chats.keys())[::-1]
+    for cid in chat_ids:
+        chat = st.session_state.chats[cid]
+        if not chat["history"]:
+            continue
+        is_active = cid == st.session_state.current_chat_id
+        css_class = "chat-item-active" if is_active else "chat-item"
+        st.markdown(f'<div class="{css_class}">', unsafe_allow_html=True)
+        if st.button(chat["title"], key=f"chat_{cid}", use_container_width=True):
+            switch_chat(cid)
+            st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    st.divider()
     st.markdown("### 📤 Add PDFs")
     files = st.file_uploader(
         "Upload", type="pdf", accept_multiple_files=True, label_visibility="collapsed"
@@ -220,11 +309,6 @@ with st.sidebar:
                 delete_source(name)
                 st.rerun()
 
-    st.divider()
-    if st.button("🗑️  Clear chat", use_container_width=True):
-        st.session_state.history = []
-        st.rerun()
-
 # ---------------------------------------------------------------------------
 # Hero header
 # ---------------------------------------------------------------------------
@@ -248,9 +332,10 @@ for i, qs in enumerate(SUGGESTED_QUESTIONS):
 st.divider()
 
 # ---------------------------------------------------------------------------
-# Chat history
+# Chat history (for the currently selected chat only)
 # ---------------------------------------------------------------------------
-for role, text, hits in st.session_state.history:
+chat = current_chat()
+for role, text, hits in chat["history"]:
     avatar = "🧑" if role == "user" else "🤖"
     with st.chat_message(role, avatar=avatar):
         st.markdown(text)
@@ -263,9 +348,13 @@ q = st.session_state.pending_question or typed_q
 st.session_state.pending_question = None
 
 if q:
+    # First message in a chat becomes its title, like ChatGPT
+    if not chat["history"]:
+        chat["title"] = (q[:40] + "…") if len(q) > 40 else q
+
     with st.chat_message("user", avatar="🧑"):
         st.markdown(q)
-    st.session_state.history.append(("user", q, None))
+    chat["history"].append(("user", q, None))
 
     hits = retrieve(q)
     with st.chat_message("assistant", avatar="🤖"):
@@ -278,4 +367,4 @@ if q:
             except Exception as e:
                 reply = f"Model error: {e}"
                 st.error(reply)
-    st.session_state.history.append(("assistant", reply, hits))
+    chat["history"].append(("assistant", reply, hits))
