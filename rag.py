@@ -84,11 +84,264 @@ def stream_answer(question: str, hits: list[dict]):
 if __name__ == "__main__":
     q = " ".join(sys.argv[1:]) or input("Question: ")
     hits = retrieve(q)
+
+"""Hybrid retrieval for Cognis: ChromaDB vector search + BM25 + RRF.
+
+CLI usage: python rag.py "your question"
+"""
+import sys
+import threading
+
+import config
+from store import get_collection, embed_query
+from keyword_index import KeywordIndex
+
+_tokenizer = None
+_model = None
+
+# The keyword index is built lazily from the existing persistent ChromaDB data.
+_keyword_index = None
+_keyword_index_lock = threading.RLock()
+
+# Reciprocal Rank Fusion constant.
+_RRF_K = 60
+
+
+def get_llm():
+    """Loads the Hugging Face model once and reuses it."""
+    global _tokenizer, _model
+    if _model is None:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        print(
+            f"Loading {config.LLM_MODEL} "
+            "(first time only, may take a minute)..."
+        )
+        _tokenizer = AutoTokenizer.from_pretrained(config.LLM_MODEL)
+        if _tokenizer.pad_token_id is None:
+            _tokenizer.pad_token = _tokenizer.eos_token
+
+        _model = AutoModelForCausalLM.from_pretrained(
+            config.LLM_MODEL,
+            dtype=torch.float32,
+            device_map="cpu",
+        )
+    return _tokenizer, _model
+
+
+PROMPT = """Answer the question using ONLY the context below.
+If the answer is not in the context, say "I don't know based on the documents."
+Cite sources like (file.pdf, p.3) after each claim.
+
+Context:
+{context}
+
+Question: {question}"""
+
+
+def refresh_keyword_index() -> int:
+    """Rebuild BM25 from all currently indexed ChromaDB chunks.
+
+    Call after documents are added, replaced, or deleted.
+    Returns the number of chunks indexed.
+    """
+    global _keyword_index
+
+    with _keyword_index_lock:
+        data = get_collection().get(include=["documents", "metadatas"])
+        documents = data.get("documents") or []
+        metadatas = data.get("metadatas") or []
+
+        records = [
+            {
+                "page_content": text,
+                "metadata": metadata or {},
+            }
+            for text, metadata in zip(documents, metadatas)
+            if text and text.strip()
+        ]
+
+        new_index = KeywordIndex(records)
+        _keyword_index = new_index
+        return len(records)
+
+
+def _get_keyword_index() -> KeywordIndex:
+    """Return the existing BM25 index, building it on first use."""
+    global _keyword_index
+
+    with _keyword_index_lock:
+        if _keyword_index is None:
+            refresh_keyword_index()
+        return _keyword_index
+
+
+def _chunk_key(text: str, metadata: dict) -> tuple:
+    """Stable identity used to merge results from both retrieval methods."""
+    return (
+        str(metadata.get("source", "")),
+        str(metadata.get("page", "")),
+        text,
+    )
+
+
+def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
+    """Retrieve chunks using vector search + BM25, fused with RRF."""
+    if not question or not question.strip() or k <= 0:
+        return []
+
+    collection = get_collection()
+    total_chunks = collection.count()
+    if total_chunks == 0:
+        return []
+
+    # Retrieve more candidates than the final result count so RRF has
+    # multiple candidates from each search method to compare.
+    candidate_k = min(total_chunks, max(k * 4, 10))
+
+    # 1. Semantic/vector search in ChromaDB.
+    vector_results = collection.query(
+        query_embeddings=[embed_query(question)],
+        n_results=candidate_k,
+        include=["documents", "metadatas", "distances"],
+    )
+
+    vector_hits = []
+    if vector_results.get("documents") and vector_results["documents"][0]:
+        for text, metadata, distance in zip(
+            vector_results["documents"][0],
+            vector_results["metadatas"][0],
+            vector_results["distances"][0],
+        ):
+            metadata = metadata or {}
+            vector_hits.append({
+                "text": text,
+                "source": metadata.get("source", "unknown"),
+                "page": metadata.get("page", "?"),
+                "distance": float(distance),
+            })
+
+    # 2. Keyword search with BM25.
+    keyword_index = _get_keyword_index()
+    keyword_results = keyword_index.search(question, k=candidate_k)
+
+    # 3. Reciprocal Rank Fusion. Rank positions, rather than raw BM25
+    # scores and vector distances, are combined because their scales differ.
+    fused = {}
+
+    for rank, hit in enumerate(vector_hits, start=1):
+        key = _chunk_key(hit["text"], hit)
+        if key not in fused:
+            fused[key] = {
+                **hit,
+                "rrf_score": 0.0,
+                "retrieval_sources": set(),
+            }
+        fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
+        fused[key]["retrieval_sources"].add("vector")
+
+    for rank, result in enumerate(keyword_results, start=1):
+        text = result["text"]
+        metadata = result.get("metadata") or {}
+        key = _chunk_key(text, metadata)
+
+        if key not in fused:
+            fused[key] = {
+                "text": text,
+                "source": metadata.get("source", "unknown"),
+                "page": metadata.get("page", "?"),
+                "distance": None,
+                "rrf_score": 0.0,
+                "retrieval_sources": set(),
+            }
+
+        fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
+        fused[key]["retrieval_sources"].add("bm25")
+
+    ranked = sorted(
+        fused.values(),
+        key=lambda hit: hit["rrf_score"],
+        reverse=True,
+    )
+
+    # Keep the original hit fields expected by build_prompt and app.py.
+    output = []
+    for hit in ranked[:k]:
+        item = dict(hit)
+        item["retrieval_sources"] = sorted(item["retrieval_sources"])
+        output.append(item)
+
+    return output
+
+
+def build_prompt(question: str, hits: list[dict]) -> str:
+    context = "\n\n".join(
+        f"[{h['source']} p.{h['page']}]\n{h['text']}"
+        for h in hits
+    )
+    return PROMPT.format(context=context, question=question)
+
+
+def stream_answer(question: str, hits: list[dict]):
+    """Yields text pieces as the local Hugging Face model generates them."""
+    import torch
+    from transformers import TextIteratorStreamer
+
+    tokenizer, model = get_llm()
+    messages = [{"role": "user", "content": build_prompt(question, hits)}]
+    encoded = tokenizer.apply_chat_template(
+        messages,
+        add_generation_prompt=True,
+        return_tensors="pt",
+        return_dict=True,
+    )
+
+    input_ids = encoded["input_ids"]
+    attention_mask = encoded.get("attention_mask")
+    streamer = TextIteratorStreamer(
+        tokenizer,
+        skip_prompt=True,
+        skip_special_tokens=True,
+    )
+
+    gen_kwargs = dict(
+        input_ids=input_ids,
+        attention_mask=attention_mask,
+        max_new_tokens=config.MAX_NEW_TOKENS,
+        temperature=config.TEMPERATURE,
+        do_sample=config.TEMPERATURE > 0,
+        pad_token_id=tokenizer.pad_token_id,
+        streamer=streamer,
+    )
+
+    thread = threading.Thread(target=model.generate, kwargs=gen_kwargs)
+    thread.start()
+    for piece in streamer:
+        yield piece
+    thread.join()
+
+
+if __name__ == "__main__":
+    question = " ".join(sys.argv[1:]) or input("Question: ")
+    hits = retrieve(question)
+
     if not hits:
         sys.exit("No documents ingested yet. Run: python ingest.py")
-    print()
-    for piece in stream_answer(q, hits):
+
+    print("\nHybrid retrieval results:")
+    for i, hit in enumerate(hits, start=1):
+        print(
+            f"{i}. {hit['source']} p.{hit['page']} "
+            f"| RRF={hit['rrf_score']:.5f} "
+            f"| via={','.join(hit['retrieval_sources'])}"
+        )
+        print(f"   {hit['text'][:250]!r}")
+
+    print("\nGenerating answer...\n")
+    for piece in stream_answer(question, hits):
         print(piece, end="", flush=True)
+
     print("\n\nSources:")
-    for h in hits:
-        print(f"  - {h['source']} p.{h['page']}")
+    for hit in hits:
+        print(f"  - {hit['source']} p.{hit['page']}")

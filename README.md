@@ -10,7 +10,7 @@ No separate server to install or run. The LLM downloads automatically
 the first time you ask a question (a few GB), then loads into memory.
 
 ## Run
-    streamlit run app.py
+    streamlit run app.py --server.port 8502
 
 Or CLI:
     python ingest.py

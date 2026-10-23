@@ -1,4 +1,4 @@
-"""Run: streamlit run app.py"""
+"""Run: streamlit run app.py --server.port 8502"""
 import queue
 import threading
 import time
@@ -7,12 +7,14 @@ from pathlib import Path
 
 import streamlit as st
 
+import chat_db
 import config
+import redis_cache
 from ingest import ingest_pdf
 from rag import retrieve, stream_answer
 from store import list_sources, delete_source
 
-st.set_page_config(page_title="Cognis", page_icon="🧠", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Rag Based Chatbot", page_icon="🧠", layout="wide", initial_sidebar_state="expanded")
 
 # ---------------------------------------------------------------------------
 # ChatGPT-style dark theme
@@ -98,46 +100,56 @@ div[data-testid="stChatInput"] textarea::placeholder { color: #8E8EA0 !important
     padding: 2px 0 6px 0;
 }
 
-/* "+ New chat" button: plain outlined, no fill — matches ChatGPT */
-.newchat-btn button {
-    background: transparent !important;
-    border: 1px solid #565869 !important;
-}
-.newchat-btn button:hover { background: #2A2B32 !important; }
-
-/* Recent chat list items: no border, no fill by default — just text.
-   Only the active chat gets a subtle grey background, same as ChatGPT. */
-section[data-testid="stSidebar"] .chat-item button,
-section[data-testid="stSidebar"] .chat-item-active button {
+/* ---- Sidebar "New chat" + Recents list, ChatGPT-style ----
+   Streamlit puts a widget's key on its container as the class "st-key-<key>",
+   so these rules target the real buttons (HTML wrapper divs can't wrap widgets). */
+section[data-testid="stSidebar"] .st-key-new_chat .stButton>button,
+section[data-testid="stSidebar"] .st-key-recents .stButton>button {
     background: transparent !important;
     border: none !important;
-    text-align: left !important;
-    justify-content: flex-start !important;
-    font-weight: 400 !important;
-    color: #C5C5D2 !important;
-    padding: 6px 8px !important;
     box-shadow: none !important;
-}
-section[data-testid="stSidebar"] .chat-item button:hover {
-    background: #2A2B32 !important;
-    color: #ECECF1 !important;
-}
-section[data-testid="stSidebar"] .chat-item-active button {
-    background: #343541 !important;
+    border-radius: 8px !important;
     color: #ECECF1 !important;
     font-weight: 400 !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 6px 10px !important;
+    min-height: 0 !important;
+}
+section[data-testid="stSidebar"] .st-key-new_chat .stButton>button:hover,
+section[data-testid="stSidebar"] .st-key-recents .stButton>button:hover {
+    background: #2A2B32 !important;
+}
+/* Recents: tight spacing, one line per chat, long titles end with "..." */
+section[data-testid="stSidebar"] .st-key-recents,
+section[data-testid="stSidebar"] .st-key-recents [data-testid="stVerticalBlock"] {
+    gap: 2px !important;
+}
+section[data-testid="stSidebar"] .st-key-recents .stButton>button > div,
+section[data-testid="stSidebar"] .st-key-recents .stButton>button p {
+    width: 100%;
+    min-width: 0;
+    margin: 0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    text-align: left !important;
+}
+/* The chat you're currently in: soft highlight only */
+section[data-testid="stSidebar"] [class*="st-key-chat_active_"] .stButton>button {
+    background: #343541 !important;
+}
+.recents-label {
+    color: #8E8EA0 !important; font-size: 13px; padding: 14px 10px 4px 10px;
+}
+section[data-testid="stSidebar"] .recents-label { color: #8E8EA0 !important; }
+
+/* Small muted line under an answer: "cached" or "generated in Xs" */
+div[data-testid="stChatMessage"] .resp-note {
+    color: #8E8EA0 !important; font-size: 12px; margin-top: 6px;
 }
 </style>
 """, unsafe_allow_html=True)
-
-SUGGESTED_QUESTIONS = [
-    "What are neural networks?",
-    "What is the difference between precision and recall?",
-    "What is Retrieval-Augmented Generation (RAG)?",
-    "What are common ways to reduce overfitting?",
-    "What are Transformers and how do they differ from RNNs?",
-    "What are the three training stages of an LLM?",
-]
 
 # ---------------------------------------------------------------------------
 # Session state — multiple chats, ChatGPT-style
@@ -147,9 +159,14 @@ def _new_chat_id() -> str:
 
 
 if "chats" not in st.session_state:
-    # {chat_id: {"title": str, "history": [(role, text, hits), ...]}}
+    # {chat_id: {"title": str, "history": [(role, text, note), ...]}}
+    # Saved chats come back from Postgres (an empty list if the database is off).
+    st.session_state.chats = {
+        c["id"]: {"title": c["title"], "history": c["history"]} for c in chat_db.load_chats()
+    }
+    # Always open on a fresh blank chat; the saved ones sit in Recents.
     first_id = _new_chat_id()
-    st.session_state.chats = {first_id: {"title": "New chat", "history": []}}
+    st.session_state.chats[first_id] = {"title": "New chat", "history": []}
     st.session_state.current_chat_id = first_id
 if "pending_question" not in st.session_state:
     st.session_state.pending_question = None
@@ -171,6 +188,17 @@ def start_new_chat():
 
 def switch_chat(chat_id: str):
     st.session_state.current_chat_id = chat_id
+
+
+def delete_current_chat():
+    """Removes the open chat from Postgres and memory, then opens a fresh blank chat."""
+    chat_id = st.session_state.current_chat_id
+    chat_db.delete_chat(chat_id)
+    st.session_state.chats.pop(chat_id, None)
+    new_id = _new_chat_id()
+    st.session_state.chats[new_id] = {"title": "New chat", "history": []}
+    st.session_state.current_chat_id = new_id
+    st.session_state.confirm_delete = None
 if "ingest_queue" not in st.session_state:
     st.session_state.ingest_queue = None       # queue.Queue, set when a job starts
 if "ingest_thread" not in st.session_state:
@@ -242,32 +270,27 @@ def drain_ingest_queue():
 # Sidebar
 # ---------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown('<div class="brand">🧠 Cognis</div>', unsafe_allow_html=True)
-    st.divider()
+    st.markdown('<div class="brand">🧠 Rag Based Chatbot</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="newchat-btn">', unsafe_allow_html=True)
-    if st.button("➕  New chat", use_container_width=True):
+    if st.button("New chat", key="new_chat", icon=":material/edit_square:", use_container_width=True):
         start_new_chat()
         st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
 
-    # --- Previous chats list (ChatGPT-style), newest first.
-    # Only chats that actually have a message show up here — an empty,
-    # just-started chat stays off the list until you send its first
-    # message, same as ChatGPT. This avoids a duplicate "New chat" entry
-    # sitting under the New Chat button itself.
-    chat_ids = list(st.session_state.chats.keys())[::-1]
-    for cid in chat_ids:
-        chat = st.session_state.chats[cid]
-        if not chat["history"]:
-            continue
-        is_active = cid == st.session_state.current_chat_id
-        css_class = "chat-item-active" if is_active else "chat-item"
-        st.markdown(f'<div class="{css_class}">', unsafe_allow_html=True)
-        if st.button(chat["title"], key=f"chat_{cid}", use_container_width=True):
-            switch_chat(cid)
-            st.rerun()
-        st.markdown('</div>', unsafe_allow_html=True)
+    # Recents: newest first. A chat only appears once it has a message
+    # (an empty, just-started chat stays off the list, same as ChatGPT).
+    recent_ids = [
+        cid for cid in reversed(list(st.session_state.chats))
+        if st.session_state.chats[cid]["history"]
+    ]
+    if recent_ids:
+        st.markdown('<div class="recents-label">Recents</div>', unsafe_allow_html=True)
+        with st.container(key="recents"):
+            for cid in recent_ids:
+                is_active = cid == st.session_state.current_chat_id
+                btn_key = f"chat_active_{cid}" if is_active else f"chat_{cid}"
+                if st.button(st.session_state.chats[cid]["title"], key=btn_key, use_container_width=True):
+                    switch_chat(cid)
+                    st.rerun()
 
     st.divider()
     st.markdown("### 📤 Add PDFs")
@@ -309,25 +332,50 @@ with st.sidebar:
                 delete_source(name)
                 st.rerun()
 
+    st.divider()
+    cache_stats = redis_cache.stats()
+    if cache_stats is None:
+        st.caption("⚡ Redis cache offline — answers aren't cached")
+    else:
+        st.caption(
+            f"⚡ Redis cache on · {cache_stats['hits']} hits / {cache_stats['misses']} misses"
+        )
+        if st.button("Clear cache", key="clear_cache", use_container_width=True):
+            redis_cache.clear()
+            st.rerun()
+
+    db_state = chat_db.status()
+    if db_state == "on":
+        st.caption("🗄️ Postgres connected · chats are saved")
+    elif db_state == "no_driver":
+        st.caption("🗄️ Chats not saved · install psycopg to enable Postgres")
+    elif db_state == "off":
+        st.caption("🗄️ Postgres offline · chats won't be saved")
+
+    open_chat_id = st.session_state.current_chat_id
+    if current_chat()["history"]:
+        if st.session_state.get("confirm_delete") == open_chat_id:
+            st.caption("Delete this chat permanently?")
+            yes_col, no_col = st.columns(2)
+            if yes_col.button("Delete", key="confirm_delete_yes", use_container_width=True):
+                delete_current_chat()
+                st.rerun()
+            if no_col.button("Cancel", key="confirm_delete_no", use_container_width=True):
+                st.session_state.confirm_delete = None
+                st.rerun()
+        elif st.button("Delete this chat", key="delete_chat", icon=":material/delete:", use_container_width=True):
+            st.session_state.confirm_delete = open_chat_id
+            st.rerun()
+
 # ---------------------------------------------------------------------------
 # Hero header
 # ---------------------------------------------------------------------------
 st.markdown("""
 <div class="hero">
     <h1>💬 Ask Your PDFs Anything</h1>
-    <p>Upload one or more documents, click Ingest, then ask a question or tap a suggestion below.</p>
+    <p>Upload one or more documents, click Ingest, then ask a question.</p>
 </div>
 """, unsafe_allow_html=True)
-
-# ---------------------------------------------------------------------------
-# Suggested question buttons
-# ---------------------------------------------------------------------------
-st.markdown("##### ✨ Try one of these")
-cols = st.columns(3)
-for i, qs in enumerate(SUGGESTED_QUESTIONS):
-    with cols[i % 3]:
-        if st.button(qs, key=f"suggest_{i}", use_container_width=True):
-            st.session_state.pending_question = qs
 
 st.divider()
 
@@ -335,10 +383,18 @@ st.divider()
 # Chat history (for the currently selected chat only)
 # ---------------------------------------------------------------------------
 chat = current_chat()
-for role, text, hits in chat["history"]:
+
+
+def render_note(note):
+    if note and config.SHOW_RESPONSE_INFO:
+        st.markdown(f'<div class="resp-note">{note}</div>', unsafe_allow_html=True)
+
+
+for role, text, note in chat["history"]:
     avatar = "🧑" if role == "user" else "🤖"
     with st.chat_message(role, avatar=avatar):
         st.markdown(text)
+        render_note(note)
 
 # ---------------------------------------------------------------------------
 # Input (typed or from a suggestion button)
@@ -350,21 +406,45 @@ st.session_state.pending_question = None
 if q:
     # First message in a chat becomes its title, like ChatGPT
     if not chat["history"]:
-        chat["title"] = (q[:40] + "…") if len(q) > 40 else q
+        chat["title"] = (q[:60] + "…") if len(q) > 60 else q
 
     with st.chat_message("user", avatar="🧑"):
         st.markdown(q)
     chat["history"].append(("user", q, None))
 
-    hits = retrieve(q)
+    started = time.perf_counter()
+    cache_key = redis_cache.make_key(q)          # built once, reused for lookup + save
+    cached = redis_cache.get_answer(cache_key)
+
     with st.chat_message("assistant", avatar="🤖"):
-        if not hits:
-            reply = "No documents ingested yet. Upload a PDF and click Ingest."
+        note = None
+        persist = False   # only real answers go to Postgres, not errors or "no documents" notices
+        if cached is not None:
+            # Cache hit: no retrieval, no LLM — straight from Redis.
+            reply = cached
             st.markdown(reply)
+            note = f"⚡ Served from Redis cache · {time.perf_counter() - started:.2f}s"
+            persist = True
         else:
-            try:
-                reply = st.write_stream(stream_answer(q, hits))
-            except Exception as e:
-                reply = f"Model error: {e}"
-                st.error(reply)
-    chat["history"].append(("assistant", reply, hits))
+            hits = retrieve(q)
+            if not hits:
+                reply = "No documents ingested yet. Upload a PDF and click Ingest."
+                st.markdown(reply)
+            else:
+                try:
+                    reply = st.write_stream(stream_answer(q, hits))
+                    redis_cache.store_answer(cache_key, reply)   # only successful answers are cached
+                    note = f"Generated in {time.perf_counter() - started:.1f}s"
+                    persist = True
+                except Exception as e:
+                    reply = f"Model error: {e}"
+                    st.error(reply)
+        render_note(note)
+    chat["history"].append(("assistant", reply, note))
+    if persist:
+        chat_db.save_exchange(st.session_state.current_chat_id, chat["title"], q, reply, note)
+
+    # The sidebar is drawn before the question is handled, so refresh once the
+    # answer is saved: the new chat then shows up in Recents immediately
+    # (and the cache hit/miss counter is current). History re-renders as-is.
+    st.rerun()
