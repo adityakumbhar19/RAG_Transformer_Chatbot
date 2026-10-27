@@ -13,6 +13,15 @@ QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 CHUNK_SIZE = 800       # characters
 CHUNK_OVERLAP = 100
 TOP_K = 3              # fewer chunks = shorter prompt = faster answer (was 4)
+# Minimum cosine similarity between a question and its best PDF chunk.
+# Raise this to reject more unrelated questions; lower it for broader matching.
+MIN_RELEVANCE_SCORE = 0.45
+
+# Retrieval and reranking
+HYBRID_ENABLED = True
+RETRIEVE_CANDIDATES = 20
+RERANK_ENABLED = True
+RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 # Local LLM via Hugging Face Transformers (downloads automatically on first run)
 # ~2GB RAM  -> "Qwen/Qwen2.5-0.5B-Instruct"   (fastest, simplest answers)

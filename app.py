@@ -11,7 +11,7 @@ import chat_db
 import config
 import redis_cache
 from ingest import ingest_pdf
-from rag import retrieve, stream_answer
+from rag import NO_RELEVANT_DOCUMENTS, is_relevant, retrieve, stream_answer
 from store import list_sources, delete_source
 
 st.set_page_config(page_title="Rag Based Chatbot", page_icon="🧠", layout="wide", initial_sidebar_state="expanded")
@@ -413,27 +413,30 @@ if q:
     chat["history"].append(("user", q, None))
 
     started = time.perf_counter()
-    cache_key = redis_cache.make_key(q)          # built once, reused for lookup + save
-    cached = redis_cache.get_answer(cache_key)
+    cache_key = redis_cache.make_key(q)
 
     with st.chat_message("assistant", avatar="🤖"):
         note = None
         persist = False   # only real answers go to Postgres, not errors or "no documents" notices
-        if cached is not None:
-            # Cache hit: no retrieval, no LLM — straight from Redis.
-            reply = cached
+        hits = retrieve(q)
+        if not hits:
+            reply = "No documents ingested yet. Upload a PDF and click Ingest."
             st.markdown(reply)
-            note = f"⚡ Served from Redis cache · {time.perf_counter() - started:.2f}s"
-            persist = True
+        elif not is_relevant(hits):
+            reply = NO_RELEVANT_DOCUMENTS
+            st.markdown(reply)
         else:
-            hits = retrieve(q)
-            if not hits:
-                reply = "No documents ingested yet. Upload a PDF and click Ingest."
+            cached = redis_cache.get_answer(cache_key)
+            if cached is not None:
+                # Cache hit: no LLM — use the already validated answer.
+                reply = cached
                 st.markdown(reply)
+                note = f"⚡ Served from Redis cache · {time.perf_counter() - started:.2f}s"
+                persist = True
             else:
                 try:
                     reply = st.write_stream(stream_answer(q, hits))
-                    redis_cache.store_answer(cache_key, reply)   # only successful answers are cached
+                    redis_cache.store_answer(cache_key, reply)
                     note = f"Generated in {time.perf_counter() - started:.1f}s"
                     persist = True
                 except Exception as e:

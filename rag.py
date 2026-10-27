@@ -6,6 +6,7 @@ from store import get_collection, embed_query
 
 _tokenizer = None
 _model = None
+_reranker = None
 
 
 def get_llm():
@@ -26,6 +27,17 @@ def get_llm():
     return _tokenizer, _model
 
 
+def get_reranker():
+    """Loads the CrossEncoder once when reranking is enabled."""
+    global _reranker
+    if _reranker is None:
+        from sentence_transformers import CrossEncoder
+
+        print(f"Loading reranker {config.RERANK_MODEL} (first time only)...")
+        _reranker = CrossEncoder(config.RERANK_MODEL, device="cpu")
+    return _reranker
+
+
 PROMPT = """Answer the question using ONLY the context below.
 If the answer is not in the context, say "I don't know based on the documents."
 Cite sources like (file.pdf, p.3) after each claim.
@@ -34,6 +46,11 @@ Context:
 {context}
 
 Question: {question}"""
+
+NO_RELEVANT_DOCUMENTS = (
+    "I don't know based on the uploaded documents. "
+    "This question does not appear to be related to them."
+)
 
 
 def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
@@ -198,7 +215,7 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
 
     # Retrieve more candidates than the final result count so RRF has
     # multiple candidates from each search method to compare.
-    candidate_k = min(total_chunks, max(k * 4, 10))
+    candidate_k = min(total_chunks, max(config.RETRIEVE_CANDIDATES, k))
 
     # 1. Semantic/vector search in ChromaDB.
     vector_results = collection.query(
@@ -223,8 +240,10 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
             })
 
     # 2. Keyword search with BM25.
-    keyword_index = _get_keyword_index()
-    keyword_results = keyword_index.search(question, k=candidate_k)
+    keyword_results = []
+    if config.HYBRID_ENABLED:
+        keyword_index = _get_keyword_index()
+        keyword_results = keyword_index.search(question, k=candidate_k)
 
     # 3. Reciprocal Rank Fusion. Rank positions, rather than raw BM25
     # scores and vector distances, are combined because their scales differ.
@@ -237,6 +256,7 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
                 **hit,
                 "rrf_score": 0.0,
                 "retrieval_sources": set(),
+                "relevance_score": 1.0 - hit["distance"],
             }
         fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
         fused[key]["retrieval_sources"].add("vector")
@@ -254,6 +274,7 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
                 "distance": None,
                 "rrf_score": 0.0,
                 "retrieval_sources": set(),
+                "relevance_score": 0.0,
             }
 
         fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
@@ -265,6 +286,21 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
         reverse=True,
     )
 
+    candidates = ranked[:candidate_k]
+    if config.RERANK_ENABLED and candidates:
+        reranker = get_reranker()
+        pairs = [(question, candidate["text"]) for candidate in candidates]
+        rerank_scores = reranker.predict(pairs)
+        for candidate, score in zip(candidates, rerank_scores):
+            candidate["rerank_score"] = float(score)
+        ranked = sorted(
+            candidates,
+            key=lambda hit: hit["rerank_score"],
+            reverse=True,
+        )
+    else:
+        ranked = candidates
+
     # Keep the original hit fields expected by build_prompt and app.py.
     output = []
     for hit in ranked[:k]:
@@ -273,6 +309,14 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
         output.append(item)
 
     return output
+
+
+def is_relevant(hits: list[dict]) -> bool:
+    """Return whether retrieval found enough semantic evidence to answer."""
+    if not hits:
+        return False
+    best_score = max(hit.get("relevance_score", 0.0) for hit in hits)
+    return best_score >= config.MIN_RELEVANCE_SCORE
 
 
 def build_prompt(question: str, hits: list[dict]) -> str:

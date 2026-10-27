@@ -35,6 +35,9 @@ def ingest_pdf(path: Path, progress_cb=None) -> int:
             progress_cb("pages", i + 1, len(pages))
 
     if not docs:
+        from rag import refresh_keyword_index
+
+        refresh_keyword_index()
         if progress_cb:
             progress_cb("done", 0, 0)
         print(f"  ! No text found in {path.name} (scanned? you need OCR)")
@@ -46,6 +49,9 @@ def ingest_pdf(path: Path, progress_cb=None) -> int:
 
     embeddings = embed_documents(docs, progress_cb=_embed_progress)
     col.add(ids=ids, documents=docs, embeddings=embeddings, metadatas=metas)
+    from rag import refresh_keyword_index
+
+    refresh_keyword_index()
 
     if progress_cb:
         progress_cb("done", len(docs), len(docs))

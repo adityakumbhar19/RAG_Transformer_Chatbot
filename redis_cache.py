@@ -89,6 +89,8 @@ def _settings_fingerprint() -> str:
         config.LLM_MODEL, config.EMBED_MODEL, config.TOP_K, config.MAX_NEW_TOKENS,
         config.TEMPERATURE, config.CHUNK_SIZE, config.CHUNK_OVERLAP,
         config.USE_DYNAMIC_QUANTIZATION,
+        config.MIN_RELEVANCE_SCORE, config.HYBRID_ENABLED,
+        config.RETRIEVE_CANDIDATES, config.RERANK_ENABLED, config.RERANK_MODEL,
     ]
     return "|".join(str(p) for p in parts)
 
