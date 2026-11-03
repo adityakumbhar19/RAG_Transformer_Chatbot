@@ -1,5 +1,6 @@
 """Run: streamlit run app.py --server.port 8502"""
 import queue
+from html import escape
 import threading
 import time
 import uuid
@@ -18,6 +19,7 @@ from rag import (
     retrieve_vector_only,
     stream_answer,
 )
+from query_filters import extract_filters
 from store import list_sources, delete_source
 
 st.set_page_config(page_title="Rag Based Chatbot", page_icon="🧠", layout="wide", initial_sidebar_state="expanded")
@@ -30,6 +32,32 @@ st.markdown("""
 .stApp { background: #343541; }
 section[data-testid="stSidebar"] { background: #202123; border-right: 1px solid #4D4D4F; }
 section[data-testid="stSidebar"] * { color: #ECECF1 !important; }
+
+/* ChatGPT-style sidebar toggle: compact, quiet, and easy to reach. */
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stSidebarCollapsedControl"] button {
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    padding: 0 !important;
+    margin: 8px !important;
+    border: 1px solid #4D4D4F !important;
+    border-radius: 10px !important;
+    background: #202123 !important;
+    color: #ACACBE !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18) !important;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+[data-testid="stSidebarCollapseButton"] button:hover,
+[data-testid="stSidebarCollapsedControl"] button:hover {
+    background: #2A2B32 !important;
+    border-color: #6B6C7B !important;
+    color: #ECECF1 !important;
+}
+[data-testid="stSidebarCollapsedControl"] {
+    background: #202123 !important;
+    border-bottom: 1px solid #343541 !important;
+}
 
 /* Default sidebar buttons: plain, neutral, ChatGPT-style — no color fill */
 section[data-testid="stSidebar"] .stButton>button {
@@ -53,6 +81,23 @@ section[data-testid="stSidebar"] hr { border-color: #4D4D4F; }
 }
 .hero h1 { color: #ECECF1; margin: 0; font-size: 28px; }
 .hero p  { color: #ACACBE; margin: 6px 0 0 0; font-size: 15px; }
+.active-chat-bar {
+    display: flex;
+    align-items: center;
+    min-height: 42px;
+    padding: 0 8px;
+    color: #D1D5DB;
+    font-size: 14px;
+    font-weight: 600;
+    border-bottom: 1px solid #4D4D4F;
+    margin-bottom: 18px;
+}
+.active-chat-bar::after {
+    content: "⌄";
+    color: #8E8EA0;
+    font-size: 16px;
+    margin-left: 8px;
+}
 
 .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5,
 .stApp p, .stApp label, .stApp span, .stApp div { color: #ECECF1; }
@@ -122,14 +167,80 @@ section[data-testid="stSidebar"] .st-key-recents .stButton>button {
     padding: 6px 10px !important;
     min-height: 0 !important;
 }
+section[data-testid="stSidebar"] .st-key-new_chat .stButton>button {
+    background: #2A2B32 !important;
+    border: 1px solid #4D4D4F !important;
+    font-weight: 600 !important;
+    padding: 8px 12px !important;
+}
 section[data-testid="stSidebar"] .st-key-new_chat .stButton>button:hover,
 section[data-testid="stSidebar"] .st-key-recents .stButton>button:hover {
     background: #2A2B32 !important;
 }
+section[data-testid="stSidebar"] [class*="st-key-pinned_section_toggle"] .stButton>button,
+section[data-testid="stSidebar"] [class*="st-key-chats_section_toggle"] .stButton>button {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: #ACACBE !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    line-height: 1.35 !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 12px 10px 8px !important;
+}
+section[data-testid="stSidebar"] [class*="st-key-pinned_section_toggle"] .stButton>button:hover,
+section[data-testid="stSidebar"] [class*="st-key-chats_section_toggle"] .stButton>button:hover {
+    background: #2A2B32 !important;
+    color: #ECECF1 !important;
+}
+section[data-testid="stSidebar"] .st-key-sidebar_view_all .stButton>button {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: #8E8EA0 !important;
+    font-size: 12px !important;
+    justify-content: flex-start !important;
+    padding: 5px 10px !important;
+}
+section[data-testid="stSidebar"] .st-key-sidebar_view_all .stButton>button:hover {
+    background: #2A2B32 !important;
+    color: #ECECF1 !important;
+}
+/* Chat actions stay hidden behind a compact three-dot popover trigger. */
+section[data-testid="stSidebar"] [class*="st-key-chat_menu_"] button {
+    min-width: 32px !important;
+    width: 32px !important;
+    height: 32px !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    color: #ACACBE !important;
+    font-size: 18px !important;
+    line-height: 1 !important;
+    box-shadow: none !important;
+}
+section[data-testid="stSidebar"] [class*="st-key-chat_menu_"] button:hover {
+    background: #2A2B32 !important;
+    color: #ECECF1 !important;
+}
 /* Recents: tight spacing, one line per chat, long titles end with "..." */
 section[data-testid="stSidebar"] .st-key-recents,
-section[data-testid="stSidebar"] .st-key-recents [data-testid="stVerticalBlock"] {
+section[data-testid="stSidebar"] .st-key-recents [data-testid="stVerticalBlock"],
+section[data-testid="stSidebar"] .st-key-pinned_chats,
+section[data-testid="stSidebar"] .st-key-pinned_chats [data-testid="stVerticalBlock"] {
     gap: 2px !important;
+}
+section[data-testid="stSidebar"] .st-key-recents [data-testid="stHorizontalBlock"],
+section[data-testid="stSidebar"] .st-key-pinned_chats [data-testid="stHorizontalBlock"] {
+    align-items: center !important;
+    gap: 4px !important;
+    min-height: 32px !important;
+}
+section[data-testid="stSidebar"] .st-key-recents [data-testid="stHorizontalBlock"] > div,
+section[data-testid="stSidebar"] .st-key-pinned_chats [data-testid="stHorizontalBlock"] > div {
+    align-self: center !important;
 }
 section[data-testid="stSidebar"] .st-key-recents .stButton>button > div,
 section[data-testid="stSidebar"] .st-key-recents .stButton>button p {
@@ -141,14 +252,43 @@ section[data-testid="stSidebar"] .st-key-recents .stButton>button p {
     white-space: nowrap !important;
     text-align: left !important;
 }
+section[data-testid="stSidebar"] .st-key-pinned_chats .stButton>button > div,
+section[data-testid="stSidebar"] .st-key-pinned_chats .stButton>button p {
+    width: 100%;
+    min-width: 0;
+    margin: 0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    text-align: left !important;
+}
 /* The chat you're currently in: soft highlight only */
 section[data-testid="stSidebar"] [class*="st-key-chat_active_"] .stButton>button {
+    background: transparent !important;
+    border-color: transparent !important;
+}
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"]:has([class*="st-key-chat_active_"]) {
     background: #343541 !important;
+    border: 1px solid #4D4D4F !important;
+    border-radius: 8px !important;
+    padding: 1px 3px !important;
+}
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"]:has([class*="st-key-chat_active_"]) .stButton>button:hover {
+    background: #40414F !important;
+}
 }
 .recents-label {
-    color: #8E8EA0 !important; font-size: 13px; padding: 14px 10px 4px 10px;
+    color: #ACACBE !important; font-size: 13px; font-weight: 700;
+    padding: 14px 10px 6px 10px;
+    letter-spacing: 0.1px;
 }
 section[data-testid="stSidebar"] .recents-label { color: #8E8EA0 !important; }
+section[data-testid="stSidebar"] .sidebar-section-label {
+    color: #ACACBE !important;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 14px 10px 6px 10px;
+}
 
 /* Small muted line under an answer: "cached" or "generated in Xs" */
 div[data-testid="stChatMessage"] .resp-note {
@@ -168,14 +308,21 @@ if "chats" not in st.session_state:
     # {chat_id: {"title": str, "history": [(role, text, note), ...]}}
     # Saved chats come back from Postgres (an empty list if the database is off).
     st.session_state.chats = {
-        c["id"]: {"title": c["title"], "history": c["history"]} for c in chat_db.load_chats()
+        c["id"]: {
+            "title": c["title"],
+            "pinned": c.get("pinned", False),
+            "history": c["history"],
+        }
+        for c in chat_db.load_chats()
     }
     # Always open on a fresh blank chat; the saved ones sit in Recents.
     first_id = _new_chat_id()
-    st.session_state.chats[first_id] = {"title": "New chat", "history": []}
+    st.session_state.chats[first_id] = {"title": "New chat", "pinned": False, "history": []}
     st.session_state.current_chat_id = first_id
 if "pending_question" not in st.session_state:
     st.session_state.pending_question = None
+if "sidebar_sections" not in st.session_state:
+    st.session_state.sidebar_sections = {"pinned": True, "chats": True, "show_all": False}
 
 
 def current_chat() -> dict:
@@ -188,7 +335,7 @@ def start_new_chat():
     if not current_chat()["history"]:
         return
     new_id = _new_chat_id()
-    st.session_state.chats[new_id] = {"title": "New chat", "history": []}
+    st.session_state.chats[new_id] = {"title": "New chat", "pinned": False, "history": []}
     st.session_state.current_chat_id = new_id
 
 
@@ -196,15 +343,54 @@ def switch_chat(chat_id: str):
     st.session_state.current_chat_id = chat_id
 
 
-def delete_current_chat():
-    """Removes the open chat from Postgres and memory, then opens a fresh blank chat."""
-    chat_id = st.session_state.current_chat_id
+def delete_chat(chat_id: str):
+    """Delete a chat from persistence and keep the UI on a valid chat."""
     chat_db.delete_chat(chat_id)
     st.session_state.chats.pop(chat_id, None)
-    new_id = _new_chat_id()
-    st.session_state.chats[new_id] = {"title": "New chat", "history": []}
-    st.session_state.current_chat_id = new_id
-    st.session_state.confirm_delete = None
+    if chat_id == st.session_state.current_chat_id:
+        new_id = _new_chat_id()
+        st.session_state.chats[new_id] = {"title": "New chat", "pinned": False, "history": []}
+        st.session_state.current_chat_id = new_id
+
+
+def toggle_pin(chat_id: str):
+    chat = st.session_state.chats[chat_id]
+    chat["pinned"] = not chat.get("pinned", False)
+    chat_db.set_pinned(chat_id, chat["pinned"])
+
+
+def render_chat_row(chat_id: str):
+    chat_item = st.session_state.chats[chat_id]
+    is_active = chat_id == st.session_state.current_chat_id
+    title_col, menu_col = st.columns([6, 1], gap="small")
+    button_key = f"chat_active_{chat_id}" if is_active else f"chat_{chat_id}"
+    if title_col.button(
+        chat_item["title"],
+        key=button_key,
+        icon=":material/radio_button_unchecked:",
+        use_container_width=True,
+    ):
+        switch_chat(chat_id)
+        st.rerun()
+    with menu_col.popover(
+        "",
+        key=f"chat_menu_{chat_id}",
+        icon=":material/more_horiz:",
+        help=f"More options for {chat_item['title']}",
+    ):
+        pin_label = "Unpin" if chat_item.get("pinned", False) else "Pin"
+        pin_icon = ":material/push_pin:"
+        if st.button(pin_label, key=f"pin_chat_{chat_id}", icon=pin_icon, use_container_width=True):
+            toggle_pin(chat_id)
+            st.rerun()
+        if st.button(
+            "Delete",
+            key=f"delete_chat_{chat_id}",
+            icon=":material/delete:",
+            use_container_width=True,
+        ):
+            delete_chat(chat_id)
+            st.rerun()
 if "ingest_queue" not in st.session_state:
     st.session_state.ingest_queue = None       # queue.Queue, set when a job starts
 if "ingest_thread" not in st.session_state:
@@ -282,21 +468,42 @@ with st.sidebar:
         start_new_chat()
         st.rerun()
 
-    # Recents: newest first. A chat only appears once it has a message
-    # (an empty, just-started chat stays off the list, same as ChatGPT).
-    recent_ids = [
+    # Pinned and recent chats are newest first. Empty chats stay hidden.
+    visible_ids = [
         cid for cid in reversed(list(st.session_state.chats))
         if st.session_state.chats[cid]["history"]
     ]
+    pinned_ids = [cid for cid in visible_ids if st.session_state.chats[cid].get("pinned", False)]
+    recent_ids = [cid for cid in visible_ids if cid not in pinned_ids]
+    if pinned_ids:
+        pinned_label = "📌  Pinned  ▾" if st.session_state.sidebar_sections["pinned"] else "📌  Pinned  ▸"
+        with st.container(key="pinned_section_toggle"):
+            if st.button(pinned_label, key="toggle_pinned", use_container_width=True):
+                st.session_state.sidebar_sections["pinned"] = not st.session_state.sidebar_sections["pinned"]
+                st.rerun()
+        if st.session_state.sidebar_sections["pinned"]:
+            with st.container(key="pinned_chats"):
+                for cid in pinned_ids:
+                    render_chat_row(cid)
     if recent_ids:
-        st.markdown('<div class="recents-label">Recents</div>', unsafe_allow_html=True)
-        with st.container(key="recents"):
-            for cid in recent_ids:
-                is_active = cid == st.session_state.current_chat_id
-                btn_key = f"chat_active_{cid}" if is_active else f"chat_{cid}"
-                if st.button(st.session_state.chats[cid]["title"], key=btn_key, use_container_width=True):
-                    switch_chat(cid)
-                    st.rerun()
+        chats_label = "💬  Chats and tasks  ▾" if st.session_state.sidebar_sections["chats"] else "💬  Chats and tasks  ▸"
+        with st.container(key="chats_section_toggle"):
+            if st.button(chats_label, key="toggle_chats", use_container_width=True):
+                st.session_state.sidebar_sections["chats"] = not st.session_state.sidebar_sections["chats"]
+                st.rerun()
+        if st.session_state.sidebar_sections["chats"]:
+            shown_recent_ids = (
+                recent_ids if st.session_state.sidebar_sections["show_all"] else recent_ids[:5]
+            )
+            with st.container(key="recents"):
+                for cid in shown_recent_ids:
+                    render_chat_row(cid)
+            if len(recent_ids) > 5:
+                view_all_label = "View less" if st.session_state.sidebar_sections["show_all"] else "View all"
+                with st.container(key="sidebar_view_all"):
+                    if st.button(view_all_label, key="view_all_chats", use_container_width=True):
+                        st.session_state.sidebar_sections["show_all"] = not st.session_state.sidebar_sections["show_all"]
+                        st.rerun()
 
     st.divider()
     st.markdown("### 📤 Add PDFs")
@@ -369,38 +576,23 @@ with st.sidebar:
     elif db_state == "off":
         st.caption("🗄️ Postgres offline · chats won't be saved")
 
-    open_chat_id = st.session_state.current_chat_id
-    if current_chat()["history"]:
-        if st.session_state.get("confirm_delete") == open_chat_id:
-            st.caption("Delete this chat permanently?")
-            yes_col, no_col = st.columns(2)
-            if yes_col.button("Delete", key="confirm_delete_yes", use_container_width=True):
-                delete_current_chat()
-                st.rerun()
-            if no_col.button("Cancel", key="confirm_delete_no", use_container_width=True):
-                st.session_state.confirm_delete = None
-                st.rerun()
-        elif st.button("Delete this chat", key="delete_chat", icon=":material/delete:", use_container_width=True):
-            st.session_state.confirm_delete = open_chat_id
-            st.rerun()
+chat = current_chat()
 
 # ---------------------------------------------------------------------------
-# Hero header
+# Active chat header and hero
 # ---------------------------------------------------------------------------
 st.markdown("""
+<div class="active-chat-bar">{chat_title}</div>
 <div class="hero">
     <h1>💬 Ask Your PDFs Anything</h1>
 </div>
-""", unsafe_allow_html=True)
+""".format(chat_title=escape(chat["title"])), unsafe_allow_html=True)
 
 st.divider()
 
 # ---------------------------------------------------------------------------
 # Chat history (for the currently selected chat only)
 # ---------------------------------------------------------------------------
-chat = current_chat()
-
-
 def render_note(note):
     if note and config.SHOW_RESPONSE_INFO:
         st.markdown(f'<div class="resp-note">{note}</div>', unsafe_allow_html=True)
@@ -458,15 +650,29 @@ if q:
     chat["history"].append(("user", q, None))
 
     started = time.perf_counter()
-    cache_key = redis_cache.make_key(q, selected_methods)
-    old_hits = retrieve_vector_only(q) if show_retrieval_comparison else []
+    query_filters = extract_filters(q)
+    if query_filters:
+        filter_summary = " · ".join(
+            f"{name.replace('_', ' ').title()}: {value}"
+            for name, value in query_filters.items()
+        )
+        st.caption(f"Detected filters: {filter_summary}")
+    cache_key = redis_cache.make_key(q, selected_methods, query_filters)
+    old_hits = (
+        retrieve_vector_only(q, filters=query_filters)
+        if show_retrieval_comparison else []
+    )
 
     with st.chat_message("assistant", avatar="🤖"):
         note = None
         persist = False   # only real answers go to Postgres, not errors or "no documents" notices
-        hits = retrieve(q, methods=selected_methods)
+        hits = retrieve(q, methods=selected_methods, filters=query_filters)
         if not hits:
-            reply = "No documents ingested yet. Upload a PDF and click Ingest."
+            reply = (
+                "No documents match the detected filters."
+                if query_filters
+                else "No documents ingested yet. Upload a PDF and click Ingest."
+            )
             st.markdown(reply)
         elif not is_relevant(hits):
             reply = NO_RELEVANT_DOCUMENTS

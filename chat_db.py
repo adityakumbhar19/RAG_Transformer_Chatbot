@@ -35,6 +35,7 @@ _SCHEMA = [
            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
        )""",
+    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
     """CREATE TABLE IF NOT EXISTS messages (
            id         BIGSERIAL PRIMARY KEY,
            chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -122,7 +123,7 @@ def load_chats(limit: int | None = None) -> list[dict]:
     def _do(conn):
         rows = conn.execute(
             """WITH recent AS (SELECT id FROM chats ORDER BY created_at DESC LIMIT %s)
-               SELECT c.id, c.title, m.role, m.content, m.note
+               SELECT c.id, c.title, c.pinned, m.role, m.content, m.note
                FROM chats c
                JOIN recent r ON r.id = c.id
                LEFT JOIN messages m ON m.chat_id = c.id
@@ -130,8 +131,11 @@ def load_chats(limit: int | None = None) -> list[dict]:
             (limit,),
         ).fetchall()
         chats: dict[str, dict] = {}
-        for chat_id, title, role, content, note in rows:
-            chat = chats.setdefault(chat_id, {"id": chat_id, "title": title, "history": []})
+        for chat_id, title, pinned, role, content, note in rows:
+            chat = chats.setdefault(
+                chat_id,
+                {"id": chat_id, "title": title, "pinned": pinned, "history": []},
+            )
             if role is not None:
                 chat["history"].append((role, content, note))
         return list(chats.values())
@@ -163,3 +167,13 @@ def save_exchange(chat_id: str, title: str, question: str, answer: str, note: st
 def delete_chat(chat_id: str) -> None:
     """Permanently removes a chat and all its messages."""
     _run(lambda conn: conn.execute("DELETE FROM chats WHERE id = %s", (chat_id,)))
+
+
+def set_pinned(chat_id: str, pinned: bool) -> None:
+    """Persist whether a chat belongs in the pinned section."""
+    _run(
+        lambda conn: conn.execute(
+            "UPDATE chats SET pinned = %s WHERE id = %s",
+            (pinned, chat_id),
+        )
+    )

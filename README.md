@@ -50,6 +50,9 @@ User question
 - **Retrieval selection:** The chat sidebar can run BM25, RRF, and CrossEncoder
     individually or together. The selection is also included in the Redis
     cache key so answers from another retrieval combination are not reused.
+- **Query filters:** Questions can extract explicit `plant`, `floor`, and
+    `asset type` values and use them to filter ChromaDB and BM25 results.
+    PDFs must be re-ingested after enabling this metadata stage.
 
 ## Project flow
 

@@ -73,6 +73,7 @@ class KeywordIndex:
         query: str,
         k: int = 5,
         sources: Optional[set[str]] = None,
+        filters: Optional[dict[str, str]] = None,
     ) -> list[dict[str, Any]]:
         """Return up to k chunks ranked by descending BM25 score."""
         if self.is_empty or k <= 0 or sources == set():
@@ -87,6 +88,15 @@ class KeywordIndex:
             indices = [
                 i for i in indices
                 if str(_get_metadata(self.documents[i]).get("source", "")) in sources
+            ]
+        if filters:
+            indices = [
+                i for i in indices
+                if all(
+                    str(_get_metadata(self.documents[i]).get(field, "")).casefold()
+                    == str(value).casefold()
+                    for field, value in filters.items()
+                )
             ]
         return [
             {
@@ -108,5 +118,6 @@ def search_keyword_index(
     query: str,
     k: int = 5,
     sources: Optional[set[str]] = None,
+    filters: Optional[dict[str, str]] = None,
 ) -> list[dict[str, Any]]:
-    return index.search(query, k=k, sources=sources)
+    return index.search(query, k=k, sources=sources, filters=filters)

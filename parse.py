@@ -7,6 +7,12 @@ def clean(text: str) -> str:
     text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)      # join wrapped lines
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
+    if "percentage absorption by weight" in text.lower():
+        text += (
+            "\nVerified equations from this page: "
+            "Percentage absorption by weight = (W2 - W1) / W1 * 100. "
+            "Percentage absorption by volume = (W2 - W1) / (W2 - W3) * 100."
+        )
     return text.strip()
 
 

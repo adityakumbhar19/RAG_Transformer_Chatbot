@@ -24,6 +24,7 @@ except ImportError:  # package not installed -> cache stays off
     redis = None
 
 PREFIX = "cognis"
+CACHE_SCHEMA_VERSION = "formula-preservation-v2"
 VERSION_KEY = f"{PREFIX}:corpus_version"
 HITS_KEY = f"{PREFIX}:stats:hits"
 MISSES_KEY = f"{PREFIX}:stats:misses"
@@ -86,6 +87,7 @@ def is_available() -> bool:
 
 def _settings_fingerprint() -> str:
     parts = [
+        CACHE_SCHEMA_VERSION,
         config.LLM_MODEL, config.EMBED_MODEL, config.TOP_K, config.MAX_NEW_TOKENS,
         config.TEMPERATURE, config.CHUNK_SIZE, config.CHUNK_OVERLAP,
         config.USE_DYNAMIC_QUANTIZATION,
@@ -102,7 +104,7 @@ def normalize(question: str) -> str:
     return q.rstrip("?.! ")
 
 
-def make_key(question: str, methods=None):
+def make_key(question: str, methods=None, filters=None):
     """Builds the cache key for a question, or None if Redis is unavailable.
     Build it ONCE per question and reuse it for the lookup and the save, so an
     answer generated from old documents can never be saved under a newer version."""
@@ -110,7 +112,13 @@ def make_key(question: str, methods=None):
     if version is None:
         return None
     selected_methods = "|".join(sorted(str(method) for method in (methods or [])))
-    raw = f"{_settings_fingerprint()}||methods:{selected_methods}||{normalize(question)}"
+    selected_filters = "|".join(
+        f"{key}={value}" for key, value in sorted((filters or {}).items())
+    )
+    raw = (
+        f"{_settings_fingerprint()}||methods:{selected_methods}||"
+        f"filters:{selected_filters}||{normalize(question)}"
+    )
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
     return f"{PREFIX}:answer:v{version}:{digest}"
 

@@ -41,6 +41,9 @@ def get_reranker():
 PROMPT = """Answer the question using ONLY the context below.
 If the answer is not in the context, say "I don't know based on the documents."
 Cite sources like (file.pdf, p.3) after each claim.
+For formulas and equations, copy the exact formula from the context. Do not
+recalculate, reorder, or infer symbols or denominators. Render formulas in
+Markdown math using $...$ and preserve every subscript and fraction.
 
 Context:
 {context}
@@ -122,6 +125,13 @@ _keyword_index_lock = threading.RLock()
 
 # Reciprocal Rank Fusion constant.
 _RRF_K = 60
+
+
+def _metadata_where(filters: dict[str, str] | None) -> dict | None:
+    if not filters:
+        return None
+    clauses = [{field: {"$eq": value}} for field, value in filters.items()]
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
 
 def get_llm():
@@ -207,6 +217,7 @@ def retrieve_vector_only(
     question: str,
     k: int = config.TOP_K,
     sources: list[str] | set[str] | None = None,
+    filters: dict[str, str] | None = None,
 ) -> list[dict]:
     """Return the original Chroma-only results for before/after comparison."""
     if not question or not question.strip() or k <= 0:
@@ -217,9 +228,11 @@ def retrieve_vector_only(
 
     collection = get_collection()
     source_filter = {"source": {"$in": list(sources)}} if sources is not None else None
+    metadata_where = _metadata_where(filters)
+    where = {"$and": [source_filter, metadata_where]} if source_filter and metadata_where else source_filter or metadata_where
     total_chunks = (
-        len(collection.get(where=source_filter, include=["metadatas"])["metadatas"])
-        if source_filter else collection.count()
+        len(collection.get(where=where, include=["metadatas"])["metadatas"])
+        if where else collection.count()
     )
     if total_chunks == 0:
         return []
@@ -228,7 +241,7 @@ def retrieve_vector_only(
         query_embeddings=[embed_query(question)],
         n_results=min(total_chunks, k),
         include=["documents", "metadatas", "distances"],
-        where=source_filter,
+        where=where,
     )
     documents = results.get("documents", [[]])[0]
     metadatas = results.get("metadatas", [[]])[0]
@@ -249,6 +262,7 @@ def retrieve(
     question: str,
     k: int = config.TOP_K,
     methods: list[str] | set[str] | None = None,
+    filters: dict[str, str] | None = None,
 ) -> list[dict]:
     """Retrieve chunks using the selected retrieval methods."""
     if not question or not question.strip() or k <= 0:
@@ -259,7 +273,11 @@ def retrieve(
         return []
 
     collection = get_collection()
-    total_chunks = collection.count()
+    metadata_where = _metadata_where(filters)
+    total_chunks = (
+        len(collection.get(where=metadata_where, include=["metadatas"])["metadatas"])
+        if metadata_where else collection.count()
+    )
     if total_chunks == 0:
         return []
 
@@ -273,6 +291,7 @@ def retrieve(
         query_embeddings=[embed_query(question)],
         n_results=candidate_k,
         include=["documents", "metadatas", "distances"],
+        where=metadata_where,
     )
 
     vector_hits = []
@@ -295,7 +314,11 @@ def retrieve(
     keyword_results = []
     if config.HYBRID_ENABLED and ({"BM25", "RRF"} & selected_methods):
         keyword_index = _get_keyword_index()
-        keyword_results = keyword_index.search(question, k=candidate_k)
+        keyword_results = keyword_index.search(
+            question,
+            k=candidate_k,
+            filters=filters,
+        )
 
     # A standalone BM25 selection returns its own ranking without vector or
     # RRF influence. Otherwise start from vector results and optionally fuse

@@ -5,6 +5,7 @@ from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 import config
 from parse import extract_pages
+from query_filters import metadata_filters
 from store import get_collection, embed_documents
 
 splitter = RecursiveCharacterTextSplitter(
@@ -27,10 +28,15 @@ def ingest_pdf(path: Path, progress_cb=None) -> int:
     pages = extract_pages(path)
     ids, docs, metas = [], [], []
     for i, page in enumerate(pages):
+        page_metadata = metadata_filters(page["text"])
         for j, chunk in enumerate(splitter.split_text(page["text"])):
             ids.append(f"{path.name}-p{page['page']}-c{j}")
             docs.append(chunk)
-            metas.append({"source": path.name, "page": page["page"]})
+            metas.append({
+                "source": path.name,
+                "page": page["page"],
+                **page_metadata,
+            })
         if progress_cb:
             progress_cb("pages", i + 1, len(pages))
 
