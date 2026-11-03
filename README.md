@@ -1,23 +1,179 @@
-# PDF RAG (free + local, Hugging Face)
+# PDF RAG Chatbot
 
-Stack: PyMuPDF -> LangChain splitter -> bge-small embeddings -> Chroma -> Hugging Face Transformers (Qwen2.5) -> Streamlit
+A local, PDF-grounded chatbot built with Streamlit, ChromaDB, BM25 keyword
+search, CrossEncoder reranking, and a Hugging Face language model. It answers
+questions from uploaded PDFs and rejects questions when the retrieved evidence
+is not relevant enough.
+
+## Full stack
+
+```text
+User question
+        -> Chroma vector search
+        -> BM25 keyword search
+        -> Reciprocal Rank Fusion
+        -> CrossEncoder reranking
+        -> Best 3 chunks
+        -> Evidence gate
+        -> Redis cache lookup
+        -> Local Hugging Face LLM
+        -> Cited answer
+```
+
+### What each layer does
+
+- **PDF parsing:** PyMuPDF extracts text and page numbers from uploaded PDFs.
+- **Chunking:** LangChain's recursive splitter divides pages into searchable
+    chunks while keeping a configurable overlap.
+- **Embeddings:** `BAAI/bge-small-en-v1.5` converts chunks and questions into
+    vectors for semantic similarity search.
+- **ChromaDB:** Stores chunk text, embeddings, and source-page metadata in the
+    persistent `chroma_db/` directory.
+- **BM25:** Searches exact terms and identifiers such as `E-1043`; the custom
+    tokenizer keeps hyphenated part numbers together.
+- **Reciprocal Rank Fusion:** Combines semantic and keyword rankings so both
+    meaning and exact wording influence retrieval.
+- **CrossEncoder:** Scores the merged question/chunk pairs with
+    `cross-encoder/ms-marco-MiniLM-L-6-v2` and improves the final ordering.
+- **Top chunks:** Only the three highest-ranked chunks are sent as context to
+    keep the prompt focused and reduce generation time.
+- **Evidence gate:** Uses the best vector relevance score and
+    `MIN_RELEVANCE_SCORE` to reject unrelated questions before cache lookup or
+    LLM generation.
+- **Redis cache:** Reuses accepted answers quickly. Cache keys include the
+    corpus version and retrieval/model settings, so document or configuration
+    changes do not reuse stale answers.
+- **Local LLM:** Qwen generates the answer on the local machine using only the
+    selected PDF context.
+- **Citations:** The prompt requires source file and page citations after
+    claims, for example `(manual.pdf, p.3)`.
+- **Retrieval selection:** The chat sidebar can run BM25, RRF, and CrossEncoder
+    individually or together. The selection is also included in the Redis
+    cache key so answers from another retrieval combination are not reused.
+
+## Project flow
+
+### Ingesting a PDF
+
+1. The user uploads one or more PDFs in Streamlit.
+2. PyMuPDF extracts page text.
+3. Text is split into overlapping chunks.
+4. Chunks are embedded and stored in ChromaDB with source and page metadata.
+5. The in-memory BM25 keyword index is rebuilt after ingestion.
+
+Re-ingesting a file removes its old chunks first, preventing duplicates. When
+a PDF is deleted, its ChromaDB chunks and BM25 entries are refreshed as well.
+
+### Answering a question
+
+1. ChromaDB retrieves semantic candidates.
+2. BM25 retrieves exact keyword candidates.
+3. Reciprocal Rank Fusion merges both result lists.
+4. The CrossEncoder reranks the merged candidates.
+5. The best three chunks become the model context.
+6. The evidence gate rejects weak or unrelated retrieval results.
+7. Accepted questions use Redis when a valid cached answer exists.
+8. Otherwise, the local Hugging Face model generates a cited answer.
+9. Only successful, evidence-supported answers are cached and saved to chat
+     history.
 
 ## Setup
-    python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
-    pip install -r requirements.txt
 
-No separate server to install or run. The LLM downloads automatically
-the first time you ask a question (a few GB), then loads into memory.
+Create and activate a virtual environment, then install dependencies:
+
+```powershell
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+On macOS or Linux:
+
+```bash
+python -m venv venv
+source venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+The embedding model, reranker, and LLM download automatically the first time
+they are needed and are then reused from the local Hugging Face cache.
 
 ## Run
-    streamlit run app.py --server.port 8502
 
-Or CLI:
-    python ingest.py
-    python rag.py "What is this document about?"
+Start the Streamlit application:
 
-## Changing the model
-Edit LLM_MODEL in config.py:
-    - Qwen/Qwen2.5-0.5B-Instruct    (lowest RAM, weakest answers)
-    - Qwen/Qwen2.5-1.5B-Instruct    (default)
-    - microsoft/Phi-3-mini-4k-instruct  (better answers, needs more RAM)
+```bash
+streamlit run app.py --server.port 8502
+```
+
+The application supports PDF upload, ingestion progress, multiple chats,
+document deletion, Redis answer caching, and optional Postgres chat history.
+
+CLI ingestion is also available:
+
+```bash
+python ingest.py
+python ingest.py data/pdfs/example.pdf
+```
+
+## Configuration
+
+The main settings are in `config.py`:
+
+| Setting | Purpose | Default |
+| --- | --- | --- |
+| `CHUNK_SIZE` | Maximum chunk size in characters | `800` |
+| `CHUNK_OVERLAP` | Overlap between chunks | `100` |
+| `TOP_K` | Number of final context chunks | `3` |
+| `MIN_RELEVANCE_SCORE` | Evidence-gate similarity threshold | `0.45` |
+| `HYBRID_ENABLED` | Enable BM25 alongside vector search | `True` |
+| `RETRIEVE_CANDIDATES` | Candidate count before reranking | `20` |
+| `RERANK_ENABLED` | Enable CrossEncoder reranking | `True` |
+| `RERANK_MODEL` | CrossEncoder model name | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
+| `LLM_MODEL` | Local answer-generation model | `Qwen/Qwen2.5-1.5B-Instruct` |
+| `MAX_NEW_TOKENS` | Maximum generated answer length | `250` |
+| `CACHE_ENABLED` | Enable Redis answer caching | `True` |
+| `DB_ENABLED` | Enable Postgres chat persistence | `True` |
+
+## Changing the language model
+
+Edit `LLM_MODEL` in `config.py`:
+
+- `Qwen/Qwen2.5-0.5B-Instruct`: lowest RAM usage, weakest answers.
+- `Qwen/Qwen2.5-1.5B-Instruct`: default balance of quality and resource use.
+- `microsoft/Phi-3-mini-4k-instruct`: stronger answers, requires more RAM.
+
+## Optional services
+
+The core PDF chatbot runs locally without separate services. Redis enables
+answer caching, and Postgres enables persistent chat history. If either service
+is unavailable, the application continues running with the corresponding
+feature disabled or kept in memory.
+
+Set these environment variables when using the optional services:
+
+```text
+REDIS_URL or REDIS_HOST, REDIS_PORT, REDIS_DB
+DATABASE_URL
+```
+
+## Main files
+
+- `app.py`: Streamlit interface, chat workflow, upload, and document controls.
+- `ingest.py`: PDF parsing, chunking, embedding, and ChromaDB ingestion.
+- `rag.py`: hybrid retrieval, RRF, reranking, evidence gate, and LLM calls.
+- `keyword_index.py`: BM25 index and identifier-preserving tokenizer.
+- `store.py`: ChromaDB access, source listing, and source deletion.
+- `redis_cache.py`: cache keys, corpus versions, settings fingerprints, and
+    cached answers.
+- `chat_db.py`: optional Postgres chat persistence.
+- `config.py`: retrieval, model, cache, database, and chunking settings.
+
+## Validation
+
+Useful checks after installation:
+
+```powershell
+python -m py_compile app.py rag.py config.py ingest.py store.py redis_cache.py keyword_index.py
+python -c "from keyword_index import tokenize; assert 'e-1043' in tokenize('Use E-1043'); print('tokenization passed')"
+```

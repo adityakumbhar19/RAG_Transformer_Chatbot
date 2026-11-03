@@ -102,14 +102,15 @@ def normalize(question: str) -> str:
     return q.rstrip("?.! ")
 
 
-def make_key(question: str):
+def make_key(question: str, methods=None):
     """Builds the cache key for a question, or None if Redis is unavailable.
     Build it ONCE per question and reuse it for the lookup and the save, so an
     answer generated from old documents can never be saved under a newer version."""
     version = _safe(lambda c: c.get(VERSION_KEY) or "0")
     if version is None:
         return None
-    raw = f"{_settings_fingerprint()}||{normalize(question)}"
+    selected_methods = "|".join(sorted(str(method) for method in (methods or [])))
+    raw = f"{_settings_fingerprint()}||methods:{selected_methods}||{normalize(question)}"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
     return f"{PREFIX}:answer:v{version}:{digest}"
 

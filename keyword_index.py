@@ -68,9 +68,14 @@ class KeywordIndex:
         self.tokenized_corpus = tokenized_corpus
         self._bm25 = BM25Okapi(tokenized_corpus) if tokenized_corpus else None
 
-    def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query: str,
+        k: int = 5,
+        sources: Optional[set[str]] = None,
+    ) -> list[dict[str, Any]]:
         """Return up to k chunks ranked by descending BM25 score."""
-        if self.is_empty or k <= 0:
+        if self.is_empty or k <= 0 or sources == set():
             return []
         query_tokens = tokenize(query)
         if not query_tokens:
@@ -78,6 +83,11 @@ class KeywordIndex:
         assert self._bm25 is not None
         scores = self._bm25.get_scores(query_tokens)
         indices = sorted(range(len(scores)), key=lambda i: (-float(scores[i]), i))
+        if sources is not None:
+            indices = [
+                i for i in indices
+                if str(_get_metadata(self.documents[i]).get("source", "")) in sources
+            ]
         return [
             {
                 "document": self.documents[i],
@@ -93,5 +103,10 @@ def build_keyword_index(documents: Iterable[Any]) -> KeywordIndex:
     return KeywordIndex(documents)
 
 
-def search_keyword_index(index: KeywordIndex, query: str, k: int = 5) -> list[dict[str, Any]]:
-    return index.search(query, k=k)
+def search_keyword_index(
+    index: KeywordIndex,
+    query: str,
+    k: int = 5,
+    sources: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    return index.search(query, k=k, sources=sources)

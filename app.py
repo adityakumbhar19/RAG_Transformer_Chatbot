@@ -11,7 +11,13 @@ import chat_db
 import config
 import redis_cache
 from ingest import ingest_pdf
-from rag import NO_RELEVANT_DOCUMENTS, is_relevant, retrieve, stream_answer
+from rag import (
+    NO_RELEVANT_DOCUMENTS,
+    is_relevant,
+    retrieve,
+    retrieve_vector_only,
+    stream_answer,
+)
 from store import list_sources, delete_source
 
 st.set_page_config(page_title="Rag Based Chatbot", page_icon="🧠", layout="wide", initial_sidebar_state="expanded")
@@ -294,6 +300,17 @@ with st.sidebar:
 
     st.divider()
     st.markdown("### 📤 Add PDFs")
+    show_retrieval_comparison = st.checkbox(
+        "Show old vs new retrieval in chat",
+        value=False,
+        help="Compare the original Chroma-only results with BM25 + RRF + CrossEncoder results.",
+    )
+    selected_methods = st.multiselect(
+        "Retrieval methods",
+        options=["BM25", "RRF", "CrossEncoder"],
+        default=["BM25", "RRF", "CrossEncoder"],
+        help="Choose which retrieval methods should be used for chat answers.",
+    )
     files = st.file_uploader(
         "Upload", type="pdf", accept_multiple_files=True, label_visibility="collapsed"
     )
@@ -373,7 +390,6 @@ with st.sidebar:
 st.markdown("""
 <div class="hero">
     <h1>💬 Ask Your PDFs Anything</h1>
-    <p>Upload one or more documents, click Ingest, then ask a question.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -388,6 +404,35 @@ chat = current_chat()
 def render_note(note):
     if note and config.SHOW_RESPONSE_INFO:
         st.markdown(f'<div class="resp-note">{note}</div>', unsafe_allow_html=True)
+
+
+def retrieval_comparison_markdown(old_hits, new_hits) -> str:
+    """Build a compact before/after report to display with the chat answer."""
+    lines = ["\n\n---\n\n### Retrieval comparison", "**Before: Chroma vector search**"]
+    if not old_hits:
+        lines.append("- No results")
+    else:
+        for rank, hit in enumerate(old_hits, start=1):
+            preview = " ".join(hit["text"].split())[:140]
+            lines.append(
+                f"- {rank}. `{hit['source']}` p.{hit['page']} "
+                f"(semantic score: {hit['semantic_score']:.3f}) - {preview}..."
+            )
+
+    lines.append("\n**Now: BM25 + RRF + CrossEncoder**")
+    if not new_hits:
+        lines.append("- No results")
+    else:
+        for rank, hit in enumerate(new_hits, start=1):
+            preview = " ".join(hit["text"].split())[:140]
+            rerank_score = hit.get("rerank_score")
+            score = f"{rerank_score:.3f}" if rerank_score is not None else "n/a"
+            sources = ", ".join(hit.get("retrieval_sources", [])) or "n/a"
+            lines.append(
+                f"- {rank}. `{hit['source']}` p.{hit['page']} "
+                f"(rerank score: {score}; found by: {sources}) - {preview}..."
+            )
+    return "\n".join(lines)
 
 
 for role, text, note in chat["history"]:
@@ -413,12 +458,13 @@ if q:
     chat["history"].append(("user", q, None))
 
     started = time.perf_counter()
-    cache_key = redis_cache.make_key(q)
+    cache_key = redis_cache.make_key(q, selected_methods)
+    old_hits = retrieve_vector_only(q) if show_retrieval_comparison else []
 
     with st.chat_message("assistant", avatar="🤖"):
         note = None
         persist = False   # only real answers go to Postgres, not errors or "no documents" notices
-        hits = retrieve(q)
+        hits = retrieve(q, methods=selected_methods)
         if not hits:
             reply = "No documents ingested yet. Upload a PDF and click Ingest."
             st.markdown(reply)
@@ -443,9 +489,20 @@ if q:
                     reply = f"Model error: {e}"
                     st.error(reply)
         render_note(note)
-    chat["history"].append(("assistant", reply, note))
+        display_reply = reply
+        if show_retrieval_comparison:
+            comparison = retrieval_comparison_markdown(old_hits, hits)
+            st.markdown(comparison)
+            display_reply += comparison
+    chat["history"].append(("assistant", display_reply, note))
     if persist:
-        chat_db.save_exchange(st.session_state.current_chat_id, chat["title"], q, reply, note)
+        chat_db.save_exchange(
+            st.session_state.current_chat_id,
+            chat["title"],
+            q,
+            display_reply,
+            note,
+        )
 
     # The sidebar is drawn before the question is handled, so refresh once the
     # answer is saved: the new chat then shows up in Recents immediately

@@ -203,9 +203,59 @@ def _chunk_key(text: str, metadata: dict) -> tuple:
     )
 
 
-def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
-    """Retrieve chunks using vector search + BM25, fused with RRF."""
+def retrieve_vector_only(
+    question: str,
+    k: int = config.TOP_K,
+    sources: list[str] | set[str] | None = None,
+) -> list[dict]:
+    """Return the original Chroma-only results for before/after comparison."""
     if not question or not question.strip() or k <= 0:
+        return []
+
+    if sources == [] or sources == set():
+        return []
+
+    collection = get_collection()
+    source_filter = {"source": {"$in": list(sources)}} if sources is not None else None
+    total_chunks = (
+        len(collection.get(where=source_filter, include=["metadatas"])["metadatas"])
+        if source_filter else collection.count()
+    )
+    if total_chunks == 0:
+        return []
+
+    results = collection.query(
+        query_embeddings=[embed_query(question)],
+        n_results=min(total_chunks, k),
+        include=["documents", "metadatas", "distances"],
+        where=source_filter,
+    )
+    documents = results.get("documents", [[]])[0]
+    metadatas = results.get("metadatas", [[]])[0]
+    distances = results.get("distances", [[]])[0]
+    return [
+        {
+            "text": text,
+            "source": (metadata or {}).get("source", "unknown"),
+            "page": (metadata or {}).get("page", "?"),
+            "distance": float(distance),
+            "semantic_score": 1.0 - float(distance),
+        }
+        for text, metadata, distance in zip(documents, metadatas, distances)
+    ]
+
+
+def retrieve(
+    question: str,
+    k: int = config.TOP_K,
+    methods: list[str] | set[str] | None = None,
+) -> list[dict]:
+    """Retrieve chunks using the selected retrieval methods."""
+    if not question or not question.strip() or k <= 0:
+        return []
+
+    selected_methods = set(methods or {"BM25", "RRF", "CrossEncoder"})
+    if not selected_methods:
         return []
 
     collection = get_collection()
@@ -217,7 +267,8 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
     # multiple candidates from each search method to compare.
     candidate_k = min(total_chunks, max(config.RETRIEVE_CANDIDATES, k))
 
-    # 1. Semantic/vector search in ChromaDB.
+    # Vector search is the candidate source for RRF and CrossEncoder. It is
+    # also the fallback when neither method produces a standalone result.
     vector_results = collection.query(
         query_embeddings=[embed_query(question)],
         n_results=candidate_k,
@@ -237,57 +288,86 @@ def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
                 "source": metadata.get("source", "unknown"),
                 "page": metadata.get("page", "?"),
                 "distance": float(distance),
+                "semantic_score": 1.0 - float(distance),
             })
 
-    # 2. Keyword search with BM25.
+    # BM25 is independently selectable, and is also required by RRF.
     keyword_results = []
-    if config.HYBRID_ENABLED:
+    if config.HYBRID_ENABLED and ({"BM25", "RRF"} & selected_methods):
         keyword_index = _get_keyword_index()
         keyword_results = keyword_index.search(question, k=candidate_k)
 
-    # 3. Reciprocal Rank Fusion. Rank positions, rather than raw BM25
-    # scores and vector distances, are combined because their scales differ.
-    fused = {}
-
-    for rank, hit in enumerate(vector_hits, start=1):
-        key = _chunk_key(hit["text"], hit)
-        if key not in fused:
-            fused[key] = {
-                **hit,
-                "rrf_score": 0.0,
-                "retrieval_sources": set(),
-                "relevance_score": 1.0 - hit["distance"],
-            }
-        fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
-        fused[key]["retrieval_sources"].add("vector")
-
-    for rank, result in enumerate(keyword_results, start=1):
-        text = result["text"]
-        metadata = result.get("metadata") or {}
-        key = _chunk_key(text, metadata)
-
-        if key not in fused:
-            fused[key] = {
-                "text": text,
-                "source": metadata.get("source", "unknown"),
-                "page": metadata.get("page", "?"),
+    # A standalone BM25 selection returns its own ranking without vector or
+    # RRF influence. Otherwise start from vector results and optionally fuse
+    # them with BM25.
+    if selected_methods == {"BM25"}:
+        ranked = [
+            {
+                "text": result["text"],
+                "source": (result.get("metadata") or {}).get("source", "unknown"),
+                "page": (result.get("metadata") or {}).get("page", "?"),
                 "distance": None,
-                "rrf_score": 0.0,
-                "retrieval_sources": set(),
-                "relevance_score": 0.0,
+                "keyword_score": result.get("score", 0.0),
+                "relevance_score": 1.0 if result.get("score", 0.0) > 0 else 0.0,
+                "retrieval_sources": {"bm25"},
             }
+            for result in keyword_results
+        ]
+    else:
+        # RRF combines both ranked lists. Without RRF, BM25 can still be the
+        # candidate list for CrossEncoder, while vector search remains the
+        # standalone candidate list for CrossEncoder-only mode.
+        if "RRF" in selected_methods:
+            fused = {}
 
-        fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
-        fused[key]["retrieval_sources"].add("bm25")
+            for rank, hit in enumerate(vector_hits, start=1):
+                key = _chunk_key(hit["text"], hit)
+                fused[key] = {
+                    **hit,
+                    "rrf_score": 1.0 / (_RRF_K + rank),
+                    "retrieval_sources": {"vector"},
+                    "relevance_score": hit["semantic_score"],
+                }
 
-    ranked = sorted(
-        fused.values(),
-        key=lambda hit: hit["rrf_score"],
-        reverse=True,
-    )
+            for rank, result in enumerate(keyword_results, start=1):
+                text = result["text"]
+                metadata = result.get("metadata") or {}
+                key = _chunk_key(text, metadata)
+                if key not in fused:
+                    fused[key] = {
+                        "text": text,
+                        "source": metadata.get("source", "unknown"),
+                        "page": metadata.get("page", "?"),
+                        "distance": None,
+                        "relevance_score": 0.0,
+                        "rrf_score": 0.0,
+                        "retrieval_sources": set(),
+                    }
+                fused[key]["rrf_score"] += 1.0 / (_RRF_K + rank)
+                fused[key]["retrieval_sources"].add("bm25")
+
+            ranked = sorted(fused.values(), key=lambda hit: hit["rrf_score"], reverse=True)
+        elif "BM25" in selected_methods:
+            ranked = [
+                {
+                    "text": result["text"],
+                    "source": (result.get("metadata") or {}).get("source", "unknown"),
+                    "page": (result.get("metadata") or {}).get("page", "?"),
+                    "distance": None,
+                    "keyword_score": result.get("score", 0.0),
+                    "relevance_score": 1.0 if result.get("score", 0.0) > 0 else 0.0,
+                    "retrieval_sources": {"bm25"},
+                }
+                for result in keyword_results
+            ]
+        else:
+            ranked = [
+                {**hit, "retrieval_sources": {"vector"}}
+                for hit in vector_hits
+            ]
 
     candidates = ranked[:candidate_k]
-    if config.RERANK_ENABLED and candidates:
+    if "CrossEncoder" in selected_methods and config.RERANK_ENABLED and candidates:
         reranker = get_reranker()
         pairs = [(question, candidate["text"]) for candidate in candidates]
         rerank_scores = reranker.predict(pairs)
