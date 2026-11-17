@@ -3,7 +3,7 @@ import re
 
 
 _FILTER_PATTERN = re.compile(
-    r"\b(?P<field>plant|floor|asset\s*type)\s*(?:is|=|:)?\s*"
+    r"\b(?P<field>plant|floor|asset\s*type|department|machine|document\s*type|date)\s*(?:is|=|:)?\s*"
     r"(?P<value>[^,;.!?\n]+)",
     re.IGNORECASE,
 )
@@ -26,7 +26,7 @@ def _normalize_value(value: str) -> str:
 
 
 def extract_filters(question: str) -> dict[str, str]:
-    """Extract plant, floor, and asset type filters when explicitly stated.
+    """Extract supported metadata filters when explicitly stated.
 
     Examples:
         ``Cooling pump maintenance at Plant A, Floor 2`` ->
@@ -74,6 +74,10 @@ def extract_filters(question: str) -> dict[str, str]:
         if match:
             filters["asset_type"] = _normalize_value(match.group(1))
 
+    for field in ("department", "machine", "document_type", "date"):
+        if field in filters:
+            filters[field] = _normalize_value(filters[field])
+
     return filters
 
 
@@ -105,5 +109,16 @@ def metadata_filters(text: str) -> dict[str, str]:
             filters["floor"] = normalized_floor
         else:
             filters.pop("floor")
+
+    labeled_patterns = {
+        "department": r"\bdepartment\s*(?:is|=|:)?\s*([^,;.!?\n|]+)",
+        "machine": r"\bmachine\s*(?:is|=|:)?\s*([^,;.!?\n|]+)",
+        "document_type": r"\bdocument\s*type\s*(?:is|=|:)?\s*([^,;.!?\n|]+)",
+        "date": r"\bdate\s*(?:is|=|:)?\s*([^,;.!?\n|]+)",
+    }
+    for field, pattern in labeled_patterns.items():
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            filters[field] = _normalize_value(match.group(1))
 
     return filters

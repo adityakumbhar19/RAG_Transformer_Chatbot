@@ -9,3 +9,5 @@ streamlit
 redis
 psycopg[binary]
 rank_bm25==0.2.2
+pillow
+pytesseract

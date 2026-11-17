@@ -5,6 +5,22 @@ search, CrossEncoder reranking, and a Hugging Face language model. It answers
 questions from uploaded PDFs and rejects questions when the retrieved evidence
 is not relevant enough.
 
+## Retrieval feature status
+
+The requested retrieval improvements are now included in the project:
+
+- [x] **Hybrid search (partial):** Combines ChromaDB vector search with BM25
+    keyword search and Reciprocal Rank Fusion (RRF). The implementation is
+    functional, while further tuning of ranking quality can still improve it.
+- [x] **Semantic reranking:** Reorders retrieved chunks with the
+    `cross-encoder/ms-marco-MiniLM-L-6-v2` CrossEncoder model.
+- [x] **Query expansion:** Generates deterministic synonym-based variations
+    while preserving the original question.
+- [x] **Multi-query retrieval:** Runs expanded queries in parallel, then
+    deduplicates and merges their results.
+- [x] **Metadata filtering:** Extracts and applies filters for plant, floor,
+    asset type, department, machine, document type, and date during retrieval.
+
 ## Full stack
 
 ```text
@@ -51,8 +67,21 @@ User question
     individually or together. The selection is also included in the Redis
     cache key so answers from another retrieval combination are not reused.
 - **Query filters:** Questions can extract explicit `plant`, `floor`, and
-    `asset type` values and use them to filter ChromaDB and BM25 results.
+    `asset type`, `department`, `machine`, `document type`, and `date` values
+    and use them to filter ChromaDB and BM25 results.
     PDFs must be re-ingested after enabling this metadata stage.
+- **Query expansion:** Common maintenance and equipment terms generate a
+    small set of deterministic synonyms while preserving the original query.
+- **Multi-query retrieval:** Expanded queries run in parallel, then their
+    results are deduplicated and merged before the final context is selected.
+- **OCR and tables:** Image-only pages can use optional Tesseract OCR, and
+    supported PyMuPDF versions contribute extracted table rows to the index.
+- **Providers:** Local Hugging Face generation is the default; an optional
+    OpenAI-compatible hosted provider can be selected with environment variables.
+- **Enterprise records:** Read-only SQLite records and vendor-neutral SAP/MES
+    style dictionaries can be normalized into the same RAG record shape.
+- **Controlled tools:** Only registered read-only tools can run, with timeouts;
+    write tools remain disabled unless explicitly enabled.
 
 ## Project flow
 
@@ -119,6 +148,19 @@ python ingest.py
 python ingest.py data/pdfs/example.pdf
 ```
 
+Run retrieval evaluation against a JSONL file:
+
+```powershell
+python evaluate.py evaluation/questions.example.jsonl
+```
+
+For scanned PDFs, install Tesseract separately and enable OCR with
+`OCR_ENABLED=true`. Optional hosted generation uses `MODEL_PROVIDER=hosted`,
+`HOSTED_BASE_URL`, `HOSTED_MODEL`, and `HOSTED_API_KEY`.
+
+Read-only SQL records can be indexed with `ingest_configured_sql_source()`
+after setting `SQL_SOURCE_PATH` and a `SELECT`-only `SQL_SOURCE_QUERY`.
+
 ## Configuration
 
 The main settings are in `config.py`:
@@ -133,6 +175,9 @@ The main settings are in `config.py`:
 | `RETRIEVE_CANDIDATES` | Candidate count before reranking | `20` |
 | `RERANK_ENABLED` | Enable CrossEncoder reranking | `True` |
 | `RERANK_MODEL` | CrossEncoder model name | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
+| `QUERY_EXPANSION_ENABLED` | Enable query expansion | `True` |
+| `QUERY_EXPANSION_COUNT` | Maximum expanded queries | `4` |
+| `MULTI_QUERY_WORKERS` | Parallel retrieval workers | `4` |
 | `LLM_MODEL` | Local answer-generation model | `Qwen/Qwen2.5-1.5B-Instruct` |
 | `MAX_NEW_TOKENS` | Maximum generated answer length | `250` |
 | `CACHE_ENABLED` | Enable Redis answer caching | `True` |
@@ -171,6 +216,10 @@ DATABASE_URL
     cached answers.
 - `chat_db.py`: optional Postgres chat persistence.
 - `config.py`: retrieval, model, cache, database, and chunking settings.
+- `providers.py`: local and OpenAI-compatible generation providers.
+- `connectors.py`: read-only SQL and normalized enterprise records.
+- `tools.py`: allowlisted, timed, read-only tool execution.
+- `evaluate.py`: JSONL retrieval evaluation command.
 
 ## Validation
 
@@ -179,4 +228,5 @@ Useful checks after installation:
 ```powershell
 python -m py_compile app.py rag.py config.py ingest.py store.py redis_cache.py keyword_index.py
 python -c "from keyword_index import tokenize; assert 'e-1043' in tokenize('Use E-1043'); print('tokenization passed')"
+python -m unittest discover -s tests
 ```

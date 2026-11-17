@@ -1,5 +1,6 @@
 """Run: streamlit run app.py --server.port 8502"""
 import queue
+from datetime import datetime
 from html import escape
 import threading
 import time
@@ -29,9 +30,17 @@ st.set_page_config(page_title="Rag Based Chatbot", page_icon="🧠", layout="wid
 # ---------------------------------------------------------------------------
 st.markdown("""
 <style>
-.stApp { background: #343541; }
-section[data-testid="stSidebar"] { background: #202123; border-right: 1px solid #4D4D4F; }
+.stApp { background: #212121; }
+section[data-testid="stSidebar"] { background: #171717; border-right: 1px solid #2F2F2F; }
 section[data-testid="stSidebar"] * { color: #ECECF1 !important; }
+
+[data-testid="stAppViewContainer"] { background: #212121; }
+[data-testid="stHeader"] { background: #212121 !important; }
+[data-testid="stMainBlockContainer"] {
+    max-width: 100% !important;
+    padding: 0 24px 120px !important;
+}
+[data-testid="stToolbar"] { display: none; }
 
 /* ChatGPT-style sidebar toggle: compact, quiet, and easy to reach. */
 [data-testid="stSidebarCollapseButton"] button,
@@ -43,54 +52,62 @@ section[data-testid="stSidebar"] * { color: #ECECF1 !important; }
     margin: 8px !important;
     border: 1px solid #4D4D4F !important;
     border-radius: 10px !important;
-    background: #202123 !important;
+    background: #171717 !important;
     color: #ACACBE !important;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18) !important;
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 [data-testid="stSidebarCollapseButton"] button:hover,
 [data-testid="stSidebarCollapsedControl"] button:hover {
-    background: #2A2B32 !important;
+    background: #2F2F2F !important;
     border-color: #6B6C7B !important;
     color: #ECECF1 !important;
 }
 [data-testid="stSidebarCollapsedControl"] {
-    background: #202123 !important;
-    border-bottom: 1px solid #343541 !important;
+    background: #171717 !important;
+    border-bottom: 1px solid #2F2F2F !important;
 }
 
 /* Default sidebar buttons: plain, neutral, ChatGPT-style — no color fill */
 section[data-testid="stSidebar"] .stButton>button {
     background: transparent !important;
     color: #ECECF1 !important;
-    border: 1px solid #4D4D4F !important;
+    border: 1px solid transparent !important;
     border-radius: 8px;
     font-weight: 500;
     text-align: left !important;
     justify-content: flex-start !important;
 }
-section[data-testid="stSidebar"] .stButton>button:hover { background: #2A2B32 !important; }
+section[data-testid="stSidebar"] .stButton>button:hover { background: #2F2F2F !important; }
 section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
-    background: #2A2B32; border: 1px dashed #565869;
+    background: #212121; border: 1px dashed #565869; border-radius: 8px;
 }
-section[data-testid="stSidebar"] hr { border-color: #4D4D4F; }
+section[data-testid="stSidebar"] hr { border-color: #2F2F2F; margin: 18px 0; }
 
 .hero {
-    background: #444654; padding: 24px 28px; border-radius: 12px;
-    margin-bottom: 20px; border: 1px solid #565869;
+    background: transparent; padding: 8px 0 14px; border-radius: 0;
+    margin: 0 auto 8px; width: min(100%, 920px); border: none;
 }
-.hero h1 { color: #ECECF1; margin: 0; font-size: 28px; }
+.hero h1 { color: #ECECF1; margin: 0; font-size: 20px; }
 .hero p  { color: #ACACBE; margin: 6px 0 0 0; font-size: 15px; }
 .active-chat-bar {
     display: flex;
     align-items: center;
-    min-height: 42px;
+    min-height: 52px;
     padding: 0 8px;
     color: #D1D5DB;
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 600;
-    border-bottom: 1px solid #4D4D4F;
-    margin-bottom: 18px;
+    border-bottom: 1px solid #2F2F2F;
+    margin: 0 auto 18px;
+    width: min(100%, 960px);
+}
+.chat-date {
+    width: min(100%, 920px);
+    margin: 18px auto 10px;
+    color: #8E8EA0 !important;
+    font-size: 12px;
+    text-align: center;
 }
 .active-chat-bar::after {
     content: "⌄";
@@ -105,36 +122,48 @@ section[data-testid="stSidebar"] hr { border-color: #4D4D4F; }
 /* Main-area buttons (suggested questions): plain neutral, subtle hover */
 .stApp .stButton>button {
     border-radius: 8px; border: 1px solid #565869 !important;
-    background: #40414F !important; color: #ECECF1 !important; font-weight: 500;
+    background: #2F2F2F !important; color: #ECECF1 !important; font-weight: 500;
 }
 .stApp .stButton>button:hover {
-    background: #4D4E5A !important; border-color: #6B6C7B !important;
+    background: #3A3A3A !important; border-color: #6B6C7B !important;
 }
 
 div[data-testid="stChatMessage"] {
-    background: #343541 !important; border: none !important;
-    border-bottom: 1px solid #4D4D4F; border-radius: 0 !important;
-    padding: 14px 10px; margin-bottom: 0;
+    background: transparent !important; border: none !important;
+    border-radius: 0 !important;
+    padding: 14px 0; margin: 0 auto; width: min(100%, 960px);
 }
-div[data-testid="stChatMessage"]:has(div[data-testid="stChatMessageAvatarAssistant"]) {
-    background: #444654 !important;
+div[data-testid="stChatMessage"] [data-testid="stChatMessageAvatar"] {
+    display: flex !important;
+}
+div[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]),
+div[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) {
+    width: min(100%, 960px) !important;
+    margin: 0 auto !important;
+    padding: 14px 0 !important;
+    background: transparent !important;
+    border: none !important;
+    border-radius: 0 !important;
 }
 div[data-testid="stChatMessage"] p, div[data-testid="stChatMessage"] span,
 div[data-testid="stChatMessage"] div, div[data-testid="stChatMessage"] li { color: #ECECF1 !important; }
 
-div[data-testid="stExpander"] { background: #2A2B32; border: 1px solid #565869; border-radius: 8px; }
+div[data-testid="stExpander"] { background: #2F2F2F; border: 1px solid #565869; border-radius: 8px; }
 div[data-testid="stExpander"] p, div[data-testid="stExpander"] span,
 div[data-testid="stExpander"] div { color: #D1D5DB !important; }
 div[data-testid="stExpander"] summary { color: #ECECF1 !important; }
 
 div[data-testid="stChatInput"] {
-    background: #40414F !important; border: 1px solid #565869 !important; border-radius: 12px !important;
+    max-width: 768px !important;
+    margin: 0 auto 16px !important;
+    background: #2F2F2F !important; border: 1px solid #565869 !important; border-radius: 26px !important;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.18) !important;
 }
-div[data-testid="stChatInput"] textarea { color: #ECECF1 !important; }
+div[data-testid="stChatInput"] textarea { color: #ECECF1 !important; padding: 10px 16px !important; }
 div[data-testid="stChatInput"] textarea::placeholder { color: #8E8EA0 !important; }
 
 .badge {
-    display: inline-block; background: #2A2B32; color: #ECECF1 !important;
+    display: inline-block; background: #2F2F2F; color: #ECECF1 !important;
     border: 1px solid #565869; padding: 3px 10px; border-radius: 999px;
     font-size: 12px; font-weight: 600; margin-right: 6px; margin-bottom: 4px;
 }
@@ -144,11 +173,22 @@ div[data-testid="stChatInput"] textarea::placeholder { color: #8E8EA0 !important
     padding: 8px 12px; margin-bottom: 6px; font-size: 13px;
 }
 .brand {
-    font-size: 22px;
+    font-size: 17px;
     font-weight: 700;
     color: #ECECF1;
     letter-spacing: 0.3px;
-    padding: 2px 0 6px 0;
+    padding: 4px 8px 10px 8px;
+}
+
+section[data-testid="stSidebar"] [data-testid="stCheckbox"] {
+    padding: 3px 8px;
+    border-radius: 8px;
+}
+section[data-testid="stSidebar"] [data-testid="stCheckbox"]:hover { background: #2F2F2F; }
+section[data-testid="stSidebar"] [data-testid="stCheckbox"] input { accent-color: #10A37F; }
+section[data-testid="stSidebar"] [data-testid="stMultiSelect"] > div > div {
+    background: #212121 !important;
+    border-color: #565869 !important;
 }
 
 /* ---- Sidebar "New chat" + Recents list, ChatGPT-style ----
@@ -168,14 +208,14 @@ section[data-testid="stSidebar"] .st-key-recents .stButton>button {
     min-height: 0 !important;
 }
 section[data-testid="stSidebar"] .st-key-new_chat .stButton>button {
-    background: #2A2B32 !important;
+    background: #2F2F2F !important;
     border: 1px solid #4D4D4F !important;
     font-weight: 600 !important;
     padding: 8px 12px !important;
 }
 section[data-testid="stSidebar"] .st-key-new_chat .stButton>button:hover,
 section[data-testid="stSidebar"] .st-key-recents .stButton>button:hover {
-    background: #2A2B32 !important;
+    background: #2F2F2F !important;
 }
 section[data-testid="stSidebar"] [class*="st-key-pinned_section_toggle"] .stButton>button,
 section[data-testid="stSidebar"] [class*="st-key-chats_section_toggle"] .stButton>button {
@@ -192,7 +232,7 @@ section[data-testid="stSidebar"] [class*="st-key-chats_section_toggle"] .stButto
 }
 section[data-testid="stSidebar"] [class*="st-key-pinned_section_toggle"] .stButton>button:hover,
 section[data-testid="stSidebar"] [class*="st-key-chats_section_toggle"] .stButton>button:hover {
-    background: #2A2B32 !important;
+    background: #2F2F2F !important;
     color: #ECECF1 !important;
 }
 section[data-testid="stSidebar"] .st-key-sidebar_view_all .stButton>button {
@@ -268,14 +308,13 @@ section[data-testid="stSidebar"] [class*="st-key-chat_active_"] .stButton>button
     border-color: transparent !important;
 }
 section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"]:has([class*="st-key-chat_active_"]) {
-    background: #343541 !important;
+    background: #2F2F2F !important;
     border: 1px solid #4D4D4F !important;
     border-radius: 8px !important;
     padding: 1px 3px !important;
 }
 section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"]:has([class*="st-key-chat_active_"]) .stButton>button:hover {
-    background: #40414F !important;
-}
+    background: #3A3A3A !important;
 }
 .recents-label {
     color: #ACACBE !important; font-size: 13px; font-weight: 700;
@@ -367,7 +406,6 @@ def render_chat_row(chat_id: str):
     if title_col.button(
         chat_item["title"],
         key=button_key,
-        icon=":material/radio_button_unchecked:",
         use_container_width=True,
     ):
         switch_chat(chat_id)
@@ -556,43 +594,25 @@ with st.sidebar:
                 delete_source(name)
                 st.rerun()
 
-    st.divider()
-    cache_stats = redis_cache.stats()
-    if cache_stats is None:
-        st.caption("⚡ Redis cache offline — answers aren't cached")
-    else:
-        st.caption(
-            f"⚡ Redis cache on · {cache_stats['hits']} hits / {cache_stats['misses']} misses"
-        )
-        if st.button("Clear cache", key="clear_cache", use_container_width=True):
-            redis_cache.clear()
-            st.rerun()
-
-    db_state = chat_db.status()
-    if db_state == "on":
-        st.caption("🗄️ Postgres connected · chats are saved")
-    elif db_state == "no_driver":
-        st.caption("🗄️ Chats not saved · install psycopg to enable Postgres")
-    elif db_state == "off":
-        st.caption("🗄️ Postgres offline · chats won't be saved")
-
 chat = current_chat()
 
 # ---------------------------------------------------------------------------
-# Active chat header and hero
+# Active chat header
 # ---------------------------------------------------------------------------
-st.markdown("""
-<div class="active-chat-bar">{chat_title}</div>
-<div class="hero">
-    <h1>💬 Ask Your PDFs Anything</h1>
-</div>
-""".format(chat_title=escape(chat["title"])), unsafe_allow_html=True)
+st.markdown(
+    '<div class="active-chat-bar">{}</div>'.format(escape(chat["title"])),
+    unsafe_allow_html=True,
+)
 
 st.divider()
 
 # ---------------------------------------------------------------------------
 # Chat history (for the currently selected chat only)
 # ---------------------------------------------------------------------------
+if chat["history"]:
+    date_label = datetime.now().strftime("%a, %b %d at %I:%M %p").replace(" 0", " ")
+    st.markdown(f'<div class="chat-date">{date_label}</div>', unsafe_allow_html=True)
+
 def render_note(note):
     if note and config.SHOW_RESPONSE_INFO:
         st.markdown(f'<div class="resp-note">{note}</div>', unsafe_allow_html=True)

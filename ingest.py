@@ -5,6 +5,7 @@ from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 import config
 from parse import extract_pages
+import redis_cache
 from query_filters import metadata_filters
 from store import get_collection, embed_documents
 
@@ -24,6 +25,7 @@ def ingest_pdf(path: Path, progress_cb=None) -> int:
     """
     col = get_collection()
     col.delete(where={"source": path.name})  # re-ingest safely, no duplicates
+    redis_cache.bump_corpus_version()
 
     pages = extract_pages(path)
     ids, docs, metas = [], [], []
@@ -58,10 +60,40 @@ def ingest_pdf(path: Path, progress_cb=None) -> int:
     from rag import refresh_keyword_index
 
     refresh_keyword_index()
+    redis_cache.bump_corpus_version()
 
     if progress_cb:
         progress_cb("done", len(docs), len(docs))
     return len(docs)
+
+
+def ingest_records(records, progress_cb=None) -> int:
+    """Index normalized connector records using the same retrieval pipeline."""
+    records = list(records)
+    if not records:
+        return 0
+    col = get_collection()
+    ids, docs, metas = [], [], []
+    for index, record in enumerate(records):
+        source = str(record.source)
+        ids.append(f"{source}-record-{index}")
+        docs.append(record.text)
+        metas.append({"source": source, **record.metadata})
+    embeddings = embed_documents(docs, progress_cb=progress_cb)
+    col.upsert(ids=ids, documents=docs, embeddings=embeddings, metadatas=metas)
+    from rag import refresh_keyword_index
+
+    refresh_keyword_index()
+    redis_cache.bump_corpus_version()
+    return len(docs)
+
+
+def ingest_configured_sql_source() -> int:
+    """Index the optional read-only SQL source configured in environment variables."""
+    from connectors import configured_sql_connector
+
+    connector = configured_sql_connector()
+    return ingest_records(connector.fetch()) if connector else 0
 
 
 if __name__ == "__main__":

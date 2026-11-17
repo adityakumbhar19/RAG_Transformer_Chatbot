@@ -22,6 +22,9 @@ HYBRID_ENABLED = True
 RETRIEVE_CANDIDATES = 20
 RERANK_ENABLED = True
 RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+QUERY_EXPANSION_ENABLED = True
+QUERY_EXPANSION_COUNT = 4
+MULTI_QUERY_WORKERS = 4
 
 # Local LLM via Hugging Face Transformers (downloads automatically on first run)
 # ~2GB RAM  -> "Qwen/Qwen2.5-0.5B-Instruct"   (fastest, simplest answers)
@@ -36,6 +39,27 @@ NUM_THREADS = 0        # 0 = use all CPU cores; set a number to cap it
 # Embedding batching (ingestion speed/memory tuning for large or many PDFs)
 EMBED_BATCH_SIZE = 64   # chunks embedded per batch; raise for speed if RAM allows,
                         # lower (e.g. 16) if you run out of memory on huge PDFs
+
+# PDF extraction. OCR is opt-in because it requires a local Tesseract install.
+OCR_ENABLED = os.getenv("OCR_ENABLED", "false").lower() in {"1", "true", "yes"}
+OCR_LANG = os.getenv("OCR_LANG", "eng")
+OCR_DPI = int(os.getenv("OCR_DPI", "180"))
+TABLE_EXTRACTION_ENABLED = os.getenv("TABLE_EXTRACTION_ENABLED", "true").lower() in {
+    "1", "true", "yes"
+}
+
+# Model provider. The local provider remains the default; the hosted provider
+# is optional and requires an OpenAI-compatible endpoint and API key.
+MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "local").lower()
+HOSTED_MODEL = os.getenv("HOSTED_MODEL", "")
+HOSTED_BASE_URL = os.getenv("HOSTED_BASE_URL", "")
+HOSTED_API_KEY = os.getenv("HOSTED_API_KEY", "")
+HOSTED_TIMEOUT_SECONDS = int(os.getenv("HOSTED_TIMEOUT_SECONDS", "30"))
+
+# Evaluation and application settings.
+EVAL_DATASET = Path(os.getenv("EVAL_DATASET", "evaluation/questions.jsonl"))
+TOOL_TIMEOUT_SECONDS = int(os.getenv("TOOL_TIMEOUT_SECONDS", "10"))
+ALLOW_WRITE_TOOLS = os.getenv("ALLOW_WRITE_TOOLS", "false").lower() in {"1", "true", "yes"}
 
 # ---------------------------------------------------------------------------
 # Redis answer cache (skips the slow LLM step for repeated questions)

@@ -93,6 +93,8 @@ def _settings_fingerprint() -> str:
         config.USE_DYNAMIC_QUANTIZATION,
         config.MIN_RELEVANCE_SCORE, config.HYBRID_ENABLED,
         config.RETRIEVE_CANDIDATES, config.RERANK_ENABLED, config.RERANK_MODEL,
+        config.QUERY_EXPANSION_ENABLED, config.QUERY_EXPANSION_COUNT,
+        config.MULTI_QUERY_WORKERS,
     ]
     return "|".join(str(p) for p in parts)
 

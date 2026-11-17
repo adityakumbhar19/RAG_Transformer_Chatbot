@@ -1,49 +1,47 @@
-"""CLI usage: python rag.py "your question" """
+"""Hybrid retrieval for Cognis: ChromaDB vector search + BM25 + RRF.
+
+CLI usage: python rag.py "your question"
+"""
 import sys
 import threading
-import config
-from store import get_collection, embed_query
+from concurrent.futures import ThreadPoolExecutor
 
-_tokenizer = None
-_model = None
+import config
+from providers import get_provider
+from query_expansion import expand_query
+from store import get_collection, embed_query
+from keyword_index import KeywordIndex
+
+# The keyword index is built lazily from the existing persistent ChromaDB data.
+_keyword_index = None
+_keyword_index_lock = threading.RLock()
+
+# Reciprocal Rank Fusion constant.
+_RRF_K = 60
+
 _reranker = None
 
 
-def get_llm():
-    """Loads the Hugging Face model once and reuses it (slow the first time)."""
-    global _tokenizer, _model
-    if _model is None:
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-        print(f"Loading {config.LLM_MODEL} (first time only, may take a minute)...")
-        _tokenizer = AutoTokenizer.from_pretrained(config.LLM_MODEL)
-        if _tokenizer.pad_token_id is None:
-            _tokenizer.pad_token = _tokenizer.eos_token
-        _model = AutoModelForCausalLM.from_pretrained(
-            config.LLM_MODEL,
-            dtype=torch.float32,   # CPU-friendly (was torch_dtype, now deprecated)
-            device_map="cpu",
-        )
-    return _tokenizer, _model
-
-
 def get_reranker():
-    """Loads the CrossEncoder once when reranking is enabled."""
+    """Load the CrossEncoder once when reranking is enabled."""
     global _reranker
     if _reranker is None:
         from sentence_transformers import CrossEncoder
 
-        print(f"Loading reranker {config.RERANK_MODEL} (first time only)...")
         _reranker = CrossEncoder(config.RERANK_MODEL, device="cpu")
     return _reranker
+
+
+def _metadata_where(filters: dict[str, str] | None) -> dict | None:
+    if not filters:
+        return None
+    clauses = [{field: {"$eq": value}} for field, value in filters.items()]
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
 
 PROMPT = """Answer the question using ONLY the context below.
 If the answer is not in the context, say "I don't know based on the documents."
 Cite sources like (file.pdf, p.3) after each claim.
-For formulas and equations, copy the exact formula from the context. Do not
-recalculate, reorder, or infer symbols or denominators. Render formulas in
-Markdown math using $...$ and preserve every subscript and fraction.
 
 Context:
 {context}
@@ -54,117 +52,6 @@ NO_RELEVANT_DOCUMENTS = (
     "I don't know based on the uploaded documents. "
     "This question does not appear to be related to them."
 )
-
-
-def retrieve(question: str, k: int = config.TOP_K) -> list[dict]:
-    res = get_collection().query(query_embeddings=[embed_query(question)], n_results=k)
-    return [
-        {"text": d, "source": m["source"], "page": m["page"], "distance": dist}
-        for d, m, dist in zip(res["documents"][0], res["metadatas"][0], res["distances"][0])
-    ]
-
-
-def build_prompt(question: str, hits: list[dict]) -> str:
-    context = "\n\n".join(f"[{h['source']} p.{h['page']}]\n{h['text']}" for h in hits)
-    return PROMPT.format(context=context, question=question)
-
-
-def stream_answer(question: str, hits: list[dict]):
-    """Yields text pieces as the local Hugging Face model generates them."""
-    import torch
-    from transformers import TextIteratorStreamer
-
-    tokenizer, model = get_llm()
-    messages = [{"role": "user", "content": build_prompt(question, hits)}]
-    # return_dict=True gives a dict with input_ids/attention_mask, which is
-    # the reliable way to call apply_chat_template across transformers versions.
-    encoded = tokenizer.apply_chat_template(
-        messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
-    )
-    input_ids = encoded["input_ids"]
-    attention_mask = encoded.get("attention_mask")
-
-    streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
-    gen_kwargs = dict(
-        input_ids=input_ids,
-        attention_mask=attention_mask,
-        max_new_tokens=config.MAX_NEW_TOKENS,
-        temperature=config.TEMPERATURE,
-        do_sample=config.TEMPERATURE > 0,
-        pad_token_id=tokenizer.pad_token_id,
-        streamer=streamer,
-    )
-    thread = threading.Thread(target=model.generate, kwargs=gen_kwargs)
-    thread.start()
-    for piece in streamer:
-        yield piece
-    thread.join()
-
-
-if __name__ == "__main__":
-    q = " ".join(sys.argv[1:]) or input("Question: ")
-    hits = retrieve(q)
-
-"""Hybrid retrieval for Cognis: ChromaDB vector search + BM25 + RRF.
-
-CLI usage: python rag.py "your question"
-"""
-import sys
-import threading
-
-import config
-from store import get_collection, embed_query
-from keyword_index import KeywordIndex
-
-_tokenizer = None
-_model = None
-
-# The keyword index is built lazily from the existing persistent ChromaDB data.
-_keyword_index = None
-_keyword_index_lock = threading.RLock()
-
-# Reciprocal Rank Fusion constant.
-_RRF_K = 60
-
-
-def _metadata_where(filters: dict[str, str] | None) -> dict | None:
-    if not filters:
-        return None
-    clauses = [{field: {"$eq": value}} for field, value in filters.items()]
-    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
-
-
-def get_llm():
-    """Loads the Hugging Face model once and reuses it."""
-    global _tokenizer, _model
-    if _model is None:
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-
-        print(
-            f"Loading {config.LLM_MODEL} "
-            "(first time only, may take a minute)..."
-        )
-        _tokenizer = AutoTokenizer.from_pretrained(config.LLM_MODEL)
-        if _tokenizer.pad_token_id is None:
-            _tokenizer.pad_token = _tokenizer.eos_token
-
-        _model = AutoModelForCausalLM.from_pretrained(
-            config.LLM_MODEL,
-            dtype=torch.float32,
-            device_map="cpu",
-        )
-    return _tokenizer, _model
-
-
-PROMPT = """Answer the question using ONLY the context below.
-If the answer is not in the context, say "I don't know based on the documents."
-Cite sources like (file.pdf, p.3) after each claim.
-
-Context:
-{context}
-
-Question: {question}"""
 
 
 def refresh_keyword_index() -> int:
@@ -258,13 +145,13 @@ def retrieve_vector_only(
     ]
 
 
-def retrieve(
+def _retrieve_single(
     question: str,
     k: int = config.TOP_K,
     methods: list[str] | set[str] | None = None,
     filters: dict[str, str] | None = None,
 ) -> list[dict]:
-    """Retrieve chunks using the selected retrieval methods."""
+    """Retrieve chunks for one query using the selected retrieval methods."""
     if not question or not question.strip() or k <= 0:
         return []
 
@@ -414,6 +301,71 @@ def retrieve(
     return output
 
 
+def retrieve(
+    question: str,
+    k: int = config.TOP_K,
+    methods: list[str] | set[str] | None = None,
+    filters: dict[str, str] | None = None,
+) -> list[dict]:
+    """Expand a question, retrieve variants in parallel, and merge hits."""
+    if not question or not question.strip() or k <= 0:
+        return []
+
+    queries = (
+        expand_query(question)
+        if config.QUERY_EXPANSION_ENABLED
+        else [question]
+    )
+    queries = queries[: max(1, config.QUERY_EXPANSION_COUNT)]
+    selected_methods = methods
+
+    if len(queries) == 1:
+        return _retrieve_single(queries[0], k=k, methods=selected_methods, filters=filters)
+
+    with ThreadPoolExecutor(max_workers=min(config.MULTI_QUERY_WORKERS, len(queries))) as executor:
+        futures = [
+            executor.submit(
+                _retrieve_single,
+                query,
+                k,
+                selected_methods,
+                filters,
+            )
+            for query in queries
+        ]
+        result_sets = [future.result() for future in futures]
+
+    merged: dict[tuple, dict] = {}
+    for result_set in result_sets:
+        for rank, hit in enumerate(result_set, start=1):
+            key = _chunk_key(hit["text"], hit)
+            if key not in merged:
+                merged[key] = dict(hit)
+                merged[key]["retrieval_sources"] = set(hit.get("retrieval_sources", []))
+                merged[key]["multi_query_score"] = 1.0 / rank
+            else:
+                merged[key]["retrieval_sources"].update(hit.get("retrieval_sources", []))
+                merged[key]["multi_query_score"] += 1.0 / rank
+                for score_name in ("relevance_score", "rerank_score", "semantic_score"):
+                    if score_name in hit:
+                        merged[key][score_name] = max(
+                            merged[key].get(score_name, float("-inf")),
+                            hit[score_name],
+                        )
+
+    ranked = sorted(
+        merged.values(),
+        key=lambda hit: (
+            hit.get("rerank_score", hit.get("relevance_score", 0.0)),
+            hit["multi_query_score"],
+        ),
+        reverse=True,
+    )
+    for hit in ranked:
+        hit["retrieval_sources"] = sorted(hit["retrieval_sources"])
+    return ranked[:k]
+
+
 def is_relevant(hits: list[dict]) -> bool:
     """Return whether retrieval found enough semantic evidence to answer."""
     if not hits:
@@ -432,41 +384,7 @@ def build_prompt(question: str, hits: list[dict]) -> str:
 
 def stream_answer(question: str, hits: list[dict]):
     """Yields text pieces as the local Hugging Face model generates them."""
-    import torch
-    from transformers import TextIteratorStreamer
-
-    tokenizer, model = get_llm()
-    messages = [{"role": "user", "content": build_prompt(question, hits)}]
-    encoded = tokenizer.apply_chat_template(
-        messages,
-        add_generation_prompt=True,
-        return_tensors="pt",
-        return_dict=True,
-    )
-
-    input_ids = encoded["input_ids"]
-    attention_mask = encoded.get("attention_mask")
-    streamer = TextIteratorStreamer(
-        tokenizer,
-        skip_prompt=True,
-        skip_special_tokens=True,
-    )
-
-    gen_kwargs = dict(
-        input_ids=input_ids,
-        attention_mask=attention_mask,
-        max_new_tokens=config.MAX_NEW_TOKENS,
-        temperature=config.TEMPERATURE,
-        do_sample=config.TEMPERATURE > 0,
-        pad_token_id=tokenizer.pad_token_id,
-        streamer=streamer,
-    )
-
-    thread = threading.Thread(target=model.generate, kwargs=gen_kwargs)
-    thread.start()
-    for piece in streamer:
-        yield piece
-    thread.join()
+    yield from get_provider().stream(build_prompt(question, hits))
 
 
 if __name__ == "__main__":

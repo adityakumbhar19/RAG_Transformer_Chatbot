@@ -56,6 +56,9 @@ def list_sources() -> dict[str, int]:
 def delete_source(source: str) -> None:
     """Removes every chunk belonging to one indexed PDF."""
     get_collection().delete(where={"source": source})
+    import redis_cache
+
+    redis_cache.bump_corpus_version()
     from rag import refresh_keyword_index
 
     refresh_keyword_index()
