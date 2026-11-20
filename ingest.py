@@ -16,6 +16,30 @@ splitter = RecursiveCharacterTextSplitter(
 )
 
 
+def ensure_metadata_current() -> int:
+    """Re-ingest indexed PDFs once when the metadata extraction schema changes."""
+    col = get_collection()
+    metadata = col.metadata or {}
+    if metadata.get("cognis_metadata_schema") == config.METADATA_SCHEMA_VERSION:
+        return 0
+
+    sources = {
+        item.get("source")
+        for item in (col.get(include=["metadatas"]).get("metadatas") or [])
+        if item and item.get("source")
+    }
+    refreshed = 0
+    for source in sorted(sources):
+        path = config.PDF_DIR / source
+        if path.exists():
+            ingest_pdf(path)
+            refreshed += 1
+    updated_metadata = dict(metadata)
+    updated_metadata["cognis_metadata_schema"] = config.METADATA_SCHEMA_VERSION
+    col.modify(metadata=updated_metadata)
+    return refreshed
+
+
 def ingest_pdf(path: Path, progress_cb=None) -> int:
     """Parses, chunks, embeds, and stores one PDF.
 

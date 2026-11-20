@@ -24,7 +24,7 @@ except ImportError:  # package not installed -> cache stays off
     redis = None
 
 PREFIX = "cognis"
-CACHE_SCHEMA_VERSION = "formula-preservation-v2"
+CACHE_SCHEMA_VERSION = "complete-context-v5"
 VERSION_KEY = f"{PREFIX}:corpus_version"
 HITS_KEY = f"{PREFIX}:stats:hits"
 MISSES_KEY = f"{PREFIX}:stats:misses"
@@ -94,6 +94,7 @@ def _settings_fingerprint() -> str:
         config.MIN_RELEVANCE_SCORE, config.HYBRID_ENABLED,
         config.RETRIEVE_CANDIDATES, config.RERANK_ENABLED, config.RERANK_MODEL,
         config.QUERY_EXPANSION_ENABLED, config.QUERY_EXPANSION_COUNT,
+        config.QUERY_EXPANSION_MODE,
         config.MULTI_QUERY_WORKERS,
     ]
     return "|".join(str(p) for p in parts)

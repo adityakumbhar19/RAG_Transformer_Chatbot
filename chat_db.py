@@ -32,9 +32,11 @@ _SCHEMA = [
     """CREATE TABLE IF NOT EXISTS chats (
            id         TEXT PRIMARY KEY,
            title      TEXT NOT NULL DEFAULT 'New chat',
+            user_id    TEXT,
            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
        )""",
+        "ALTER TABLE chats ADD COLUMN IF NOT EXISTS user_id TEXT",
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
     """CREATE TABLE IF NOT EXISTS messages (
            id         BIGSERIAL PRIMARY KEY,
@@ -115,20 +117,24 @@ def status() -> str:
     return "on" if _state["ok"] else "off"
 
 
-def load_chats(limit: int | None = None) -> list[dict]:
+def load_chats(user_id: str, limit: int | None = None) -> list[dict]:
     """Returns saved chats oldest -> newest:
     [{"id": ..., "title": ..., "history": [(role, text, note), ...]}, ...]"""
     limit = limit or config.MAX_CHATS_LOADED
 
     def _do(conn):
         rows = conn.execute(
-            """WITH recent AS (SELECT id FROM chats ORDER BY created_at DESC LIMIT %s)
+                """WITH recent AS (
+                         SELECT id FROM chats
+                         WHERE user_id = %s
+                         ORDER BY created_at DESC LIMIT %s
+                    )
                SELECT c.id, c.title, c.pinned, m.role, m.content, m.note
                FROM chats c
                JOIN recent r ON r.id = c.id
                LEFT JOIN messages m ON m.chat_id = c.id
                ORDER BY c.created_at ASC, m.id ASC""",
-            (limit,),
+                (user_id, limit),
         ).fetchall()
         chats: dict[str, dict] = {}
         for chat_id, title, pinned, role, content, note in rows:
@@ -143,13 +149,21 @@ def load_chats(limit: int | None = None) -> list[dict]:
     return _run(_do, [])
 
 
-def save_exchange(chat_id: str, title: str, question: str, answer: str, note: str | None = None) -> bool:
+def save_exchange(
+    user_id: str,
+    chat_id: str,
+    title: str,
+    question: str,
+    answer: str,
+    note: str | None = None,
+) -> bool:
     """Saves one question + answer (creating the chat row on its first exchange)."""
     def _do(conn):
         conn.execute(
-            """INSERT INTO chats (id, title) VALUES (%s, %s)
-               ON CONFLICT (id) DO UPDATE SET updated_at = now()""",
-            (chat_id, title),
+                """INSERT INTO chats (id, user_id, title) VALUES (%s, %s, %s)
+                    ON CONFLICT (id) DO UPDATE SET updated_at = now()
+                    WHERE chats.user_id = EXCLUDED.user_id""",
+                (chat_id, user_id, title),
         )
         conn.execute(
             "INSERT INTO messages (chat_id, role, content, note) VALUES (%s, 'user', %s, NULL)",
@@ -164,16 +178,20 @@ def save_exchange(chat_id: str, title: str, question: str, answer: str, note: st
     return bool(_run(_do, False))
 
 
-def delete_chat(chat_id: str) -> None:
+def delete_chat(user_id: str, chat_id: str) -> None:
     """Permanently removes a chat and all its messages."""
-    _run(lambda conn: conn.execute("DELETE FROM chats WHERE id = %s", (chat_id,)))
+    _run(
+        lambda conn: conn.execute(
+            "DELETE FROM chats WHERE id = %s AND user_id = %s", (chat_id, user_id)
+        )
+    )
 
 
-def set_pinned(chat_id: str, pinned: bool) -> None:
+def set_pinned(user_id: str, chat_id: str, pinned: bool) -> None:
     """Persist whether a chat belongs in the pinned section."""
     _run(
         lambda conn: conn.execute(
-            "UPDATE chats SET pinned = %s WHERE id = %s",
-            (pinned, chat_id),
+            "UPDATE chats SET pinned = %s WHERE id = %s AND user_id = %s",
+            (pinned, chat_id, user_id),
         )
     )

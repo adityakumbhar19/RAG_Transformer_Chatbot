@@ -1,5 +1,6 @@
 """Extract structured retrieval filters from natural-language questions."""
 import re
+from typing import Any
 
 
 _FILTER_PATTERN = re.compile(
@@ -25,7 +26,39 @@ def _normalize_value(value: str) -> str:
     return value
 
 
-def extract_filters(question: str) -> dict[str, str]:
+def _date_filter(question: str) -> dict[str, dict[str, str]]:
+    patterns = (
+        (r"\bafter\s+(\d{4})(?:[-/]([0-9]{1,2})(?:[-/]([0-9]{1,2}))?)?", "$gte", True),
+        (r"\b(?:since|from)\s+(\d{4})(?:[-/]([0-9]{1,2})(?:[-/]([0-9]{1,2}))?)?", "$gte", False),
+        (r"\b(?:before|until|prior to)\s+(\d{4})(?:[-/]([0-9]{1,2})(?:[-/]([0-9]{1,2}))?)?", "$lt", False),
+    )
+    for pattern, operator, after_boundary in patterns:
+        match = re.search(pattern, question, re.IGNORECASE)
+        if match:
+            year, month, day = match.groups()
+            if after_boundary and month:
+                operator = "$gt"
+            if not month:
+                if operator == "$lt":
+                    value = f"{year}-01-01"
+                else:
+                    value = f"{int(year) + 1:04d}-01-01" if after_boundary else f"{year}-01-01"
+            else:
+                value = f"{year}-{int(month):02d}-{int(day or 1):02d}"
+            return {"date": {operator: value}}
+
+    range_match = re.search(r"\bbetween\s+(\d{4})\s+and\s+(\d{4})\b", question, re.IGNORECASE)
+    if range_match:
+        return {
+            "date": {
+                "$gte": f"{range_match.group(1)}-01-01",
+                "$lt": f"{int(range_match.group(2)) + 1:04d}-01-01",
+            }
+        }
+    return {}
+
+
+def extract_filters(question: str) -> dict[str, Any]:
     """Extract supported metadata filters when explicitly stated.
 
     Examples:
@@ -37,11 +70,11 @@ def extract_filters(question: str) -> dict[str, str]:
     if not question or not question.strip():
         return {}
 
-    filters: dict[str, str] = {}
+    filters: dict[str, Any] = _date_filter(question)
     for match in _FILTER_PATTERN.finditer(question):
         field = re.sub(r"\s+", "_", match.group("field").lower())
         value = _normalize_value(match.group("value"))
-        if value:
+        if value and not (field == "date" and isinstance(filters.get("date"), dict)):
             filters[field] = value
 
     # Support the common wording "at Plant A" where no separator follows
@@ -74,7 +107,7 @@ def extract_filters(question: str) -> dict[str, str]:
         if match:
             filters["asset_type"] = _normalize_value(match.group(1))
 
-    for field in ("department", "machine", "document_type", "date"):
+    for field in ("department", "machine", "document_type"):
         if field in filters:
             filters[field] = _normalize_value(filters[field])
 

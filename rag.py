@@ -32,21 +32,41 @@ def get_reranker():
     return _reranker
 
 
-def _metadata_where(filters: dict[str, str] | None) -> dict | None:
+def _metadata_where(filters: dict | None) -> dict | None:
     if not filters:
         return None
-    clauses = [{field: {"$eq": value}} for field, value in filters.items()]
+    clauses = [
+        {field: value if isinstance(value, dict) else {"$eq": value}}
+        for field, value in filters.items()
+    ]
     return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
 
-PROMPT = """Answer the question using ONLY the context below.
-If the answer is not in the context, say "I don't know based on the documents."
+PROMPT = """Answer the question completely using ONLY the context below.
+Use every relevant value, table row, formula, and worked-example step present
+in the context. For calculation questions, show the inputs, formula,
+substitution, intermediate steps, units, and final result. Do not stop after
+an outline or introduction. If a required value is missing from the context,
+say exactly which value is missing instead of inventing it.
 Cite sources like (file.pdf, p.3) after each claim.
 
 Context:
 {context}
 
 Question: {question}"""
+
+CONTINUATION_PROMPT = """Continue the incomplete answer below using ONLY the context.
+Do not repeat any text already written. Finish every remaining calculation step,
+include the final result with units, and cite the source pages. If the context
+does not contain a required value, state that clearly.
+
+Question: {question}
+
+Incomplete answer:
+{partial}
+
+Context:
+{context}"""
 
 NO_RELEVANT_DOCUMENTS = (
     "I don't know based on the uploaded documents. "
@@ -382,9 +402,37 @@ def build_prompt(question: str, hits: list[dict]) -> str:
     return PROMPT.format(context=context, question=question)
 
 
+def build_continuation_prompt(question: str, hits: list[dict], partial: str) -> str:
+    context = "\n\n".join(
+        f"[{h['source']} p.{h['page']}]\n{h['text']}"
+        for h in hits
+    )
+    return CONTINUATION_PROMPT.format(
+        question=question,
+        partial=partial,
+        context=context,
+    )
+
+
+def needs_continuation(answer: str) -> bool:
+    """Detect obvious generation cutoffs without rejecting concise final answers."""
+    text = (answer or "").strip()
+    if not text:
+        return True
+    return bool(
+        text.endswith((":", "-", "—", ",", ";"))
+        or text.casefold().endswith(("step 1", "step 2", "formula", "where"))
+    )
+
+
 def stream_answer(question: str, hits: list[dict]):
     """Yields text pieces as the local Hugging Face model generates them."""
     yield from get_provider().stream(build_prompt(question, hits))
+
+
+def stream_continuation(question: str, hits: list[dict], partial: str):
+    """Continue a response that visibly ended at an unfinished instruction."""
+    yield from get_provider().stream(build_continuation_prompt(question, hits, partial))
 
 
 if __name__ == "__main__":

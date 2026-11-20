@@ -9,16 +9,20 @@ from pathlib import Path
 
 import streamlit as st
 
+import auth
 import chat_db
 import config
 import redis_cache
 from ingest import ingest_pdf
+from ingest import ensure_metadata_current
 from rag import (
     NO_RELEVANT_DOCUMENTS,
     is_relevant,
     retrieve,
     retrieve_vector_only,
     stream_answer,
+    stream_continuation,
+    needs_continuation,
 )
 from query_filters import extract_filters
 from store import list_sources, delete_source
@@ -333,8 +337,67 @@ section[data-testid="stSidebar"] .sidebar-section-label {
 div[data-testid="stChatMessage"] .resp-note {
     color: #8E8EA0 !important; font-size: 12px; margin-top: 6px;
 }
+.auth-shell { max-width: 460px; margin: 12vh auto 0; text-align: center; }
+.auth-card { margin-bottom: 28px; }
+.auth-mark { font-size: 34px; margin-bottom: 8px; }
+.auth-card h1 { font-size: 30px; margin: 0 0 8px; }
+.auth-card p { color: #ACACBE !important; margin: 0; }
+.auth-shell [data-testid="stTabs"] { background: #2F2F2F; border: 1px solid #565869; border-radius: 12px; padding: 18px; }
 </style>
 """, unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+# Local account gate
+# ---------------------------------------------------------------------------
+def render_auth_page():
+    st.markdown(
+        """<div class="auth-shell">
+            <div class="auth-card">
+                <div class="auth-mark">🧠</div>
+                <h1>Welcome to Rag Based Chatbot</h1>
+                <p>Sign in to continue to your private document workspace.</p>
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+    login_tab, signup_tab = st.tabs(["Log in", "Create account"])
+    with login_tab:
+        with st.form("login_form"):
+            email = st.text_input("Email", key="login_email")
+            password = st.text_input("Password", type="password", key="login_password")
+            submitted = st.form_submit_button("Continue", use_container_width=True)
+        if submitted:
+            user = auth.authenticate(email, password)
+            if user is None:
+                st.error("Incorrect email or password.")
+            else:
+                st.session_state.auth_user = user
+                st.rerun()
+    with signup_tab:
+        with st.form("signup_form"):
+            email = st.text_input("Email", key="signup_email")
+            password = st.text_input("Password", type="password", key="signup_password")
+            confirm = st.text_input("Confirm password", type="password", key="signup_confirm")
+            submitted = st.form_submit_button("Create account", use_container_width=True)
+        if submitted:
+            if password != confirm:
+                st.error("Passwords do not match.")
+            else:
+                created, message = auth.register(email, password)
+                if created:
+                    st.success(message)
+                else:
+                    st.error(message)
+
+
+if "auth_user" not in st.session_state:
+    st.session_state.auth_user = None
+if st.session_state.auth_user is None:
+    render_auth_page()
+    st.stop()
+
+current_user = st.session_state.auth_user
+ensure_metadata_current()
 
 # ---------------------------------------------------------------------------
 # Session state — multiple chats, ChatGPT-style
@@ -352,7 +415,7 @@ if "chats" not in st.session_state:
             "pinned": c.get("pinned", False),
             "history": c["history"],
         }
-        for c in chat_db.load_chats()
+        for c in chat_db.load_chats(current_user["id"])
     }
     # Always open on a fresh blank chat; the saved ones sit in Recents.
     first_id = _new_chat_id()
@@ -384,7 +447,7 @@ def switch_chat(chat_id: str):
 
 def delete_chat(chat_id: str):
     """Delete a chat from persistence and keep the UI on a valid chat."""
-    chat_db.delete_chat(chat_id)
+    chat_db.delete_chat(current_user["id"], chat_id)
     st.session_state.chats.pop(chat_id, None)
     if chat_id == st.session_state.current_chat_id:
         new_id = _new_chat_id()
@@ -395,7 +458,7 @@ def delete_chat(chat_id: str):
 def toggle_pin(chat_id: str):
     chat = st.session_state.chats[chat_id]
     chat["pinned"] = not chat.get("pinned", False)
-    chat_db.set_pinned(chat_id, chat["pinned"])
+    chat_db.set_pinned(current_user["id"], chat_id, chat["pinned"])
 
 
 def render_chat_row(chat_id: str):
@@ -501,6 +564,10 @@ def drain_ingest_queue():
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown('<div class="brand">🧠 Rag Based Chatbot</div>', unsafe_allow_html=True)
+    st.caption(current_user["email"])
+    if st.button("Log out", key="logout", icon=":material/logout:", use_container_width=True):
+        st.session_state.clear()
+        st.rerun()
 
     if st.button("New chat", key="new_chat", icon=":material/edit_square:", use_container_width=True):
         start_new_chat()
@@ -678,38 +745,61 @@ if q:
         )
         st.caption(f"Detected filters: {filter_summary}")
     cache_key = redis_cache.make_key(q, selected_methods, query_filters)
-    old_hits = (
-        retrieve_vector_only(q, filters=query_filters)
-        if show_retrieval_comparison else []
-    )
+    cache_started = time.perf_counter()
+    cached = redis_cache.get_answer(cache_key)
+    cache_elapsed = time.perf_counter() - cache_started
 
     with st.chat_message("assistant", avatar="🤖"):
         note = None
         persist = False   # only real answers go to Postgres, not errors or "no documents" notices
-        hits = retrieve(q, methods=selected_methods, filters=query_filters)
-        if not hits:
-            reply = (
-                "No documents match the detected filters."
-                if query_filters
-                else "No documents ingested yet. Upload a PDF and click Ingest."
-            )
+        hits = []
+
+        if cached is not None and not show_retrieval_comparison:
+            reply = cached
             st.markdown(reply)
-        elif not is_relevant(hits):
-            reply = NO_RELEVANT_DOCUMENTS
-            st.markdown(reply)
+            note = f"⚡ Served from Redis cache · {time.perf_counter() - started:.2f}s"
+            persist = True
         else:
-            cached = redis_cache.get_answer(cache_key)
+            retrieval_started = time.perf_counter()
+            old_hits = (
+                retrieve_vector_only(q, filters=query_filters)
+                if show_retrieval_comparison else []
+            )
+            hits = retrieve(q, methods=selected_methods, filters=query_filters)
+            retrieval_elapsed = time.perf_counter() - retrieval_started
+
             if cached is not None:
-                # Cache hit: no LLM — use the already validated answer.
                 reply = cached
                 st.markdown(reply)
-                note = f"⚡ Served from Redis cache · {time.perf_counter() - started:.2f}s"
+                note = (
+                    f"⚡ Served from Redis cache · {time.perf_counter() - started:.2f}s "
+                    f"(cache {cache_elapsed * 1000:.0f} ms; comparison retrieval "
+                    f"{retrieval_elapsed:.2f}s)"
+                )
                 persist = True
+            elif not hits:
+                reply = (
+                    "No documents match the detected filters."
+                    if query_filters
+                    else "No documents ingested yet. Upload a PDF and click Ingest."
+                )
+                st.markdown(reply)
+            elif not is_relevant(hits):
+                reply = NO_RELEVANT_DOCUMENTS
+                st.markdown(reply)
             else:
                 try:
+                    generation_started = time.perf_counter()
                     reply = st.write_stream(stream_answer(q, hits))
+                    if needs_continuation(reply):
+                        reply += st.write_stream(stream_continuation(q, hits, reply))
+                    generation_elapsed = time.perf_counter() - generation_started
                     redis_cache.store_answer(cache_key, reply)
-                    note = f"Generated in {time.perf_counter() - started:.1f}s"
+                    note = (
+                        f"Generated in {time.perf_counter() - started:.1f}s "
+                        f"(retrieval {retrieval_elapsed:.2f}s; "
+                        f"generation {generation_elapsed:.2f}s)"
+                    )
                     persist = True
                 except Exception as e:
                     reply = f"Model error: {e}"
@@ -723,6 +813,7 @@ if q:
     chat["history"].append(("assistant", display_reply, note))
     if persist:
         chat_db.save_exchange(
+            current_user["id"],
             st.session_state.current_chat_id,
             chat["title"],
             q,

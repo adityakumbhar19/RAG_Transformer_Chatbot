@@ -34,6 +34,7 @@ class LocalModelProvider(ModelProvider):
                 dtype=torch.float32,
                 device_map="cpu",
             )
+            self._model.eval()
         return self._tokenizer, self._model
 
     def stream(self, prompt: str) -> Iterator[str]:
@@ -52,18 +53,24 @@ class LocalModelProvider(ModelProvider):
             skip_prompt=True,
             skip_special_tokens=True,
         )
-        thread = threading.Thread(
-            target=model.generate,
-            kwargs={
-                "input_ids": encoded["input_ids"],
-                "attention_mask": encoded.get("attention_mask"),
-                "max_new_tokens": config.MAX_NEW_TOKENS,
-                "temperature": config.TEMPERATURE,
-                "do_sample": config.TEMPERATURE > 0,
-                "pad_token_id": tokenizer.pad_token_id,
-                "streamer": streamer,
-            },
-        )
+        def generate():
+            import torch
+
+            with torch.inference_mode():
+                generation_kwargs = {
+                    "input_ids": encoded["input_ids"],
+                    "attention_mask": encoded.get("attention_mask"),
+                    "max_new_tokens": config.MAX_NEW_TOKENS,
+                    "do_sample": config.TEMPERATURE > 0,
+                    "pad_token_id": tokenizer.pad_token_id,
+                    "eos_token_id": tokenizer.eos_token_id,
+                    "streamer": streamer,
+                }
+                if config.TEMPERATURE > 0:
+                    generation_kwargs["temperature"] = config.TEMPERATURE
+                model.generate(**generation_kwargs)
+
+        thread = threading.Thread(target=generate)
         thread.start()
         for piece in streamer:
             yield piece

@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from keyword_index import tokenize
 from query_expansion import expand_query
@@ -11,7 +12,8 @@ class CoreTests(unittest.TestCase):
         self.assertIn("e-1043", tokenize("Use E-1043"))
 
     def test_query_expansion_keeps_original_and_adds_variants(self):
-        variants = expand_query("pump maintenance procedure")
+        with patch("config.QUERY_EXPANSION_MODE", "deterministic"):
+            variants = expand_query("pump maintenance procedure")
         self.assertEqual(variants[0], "pump maintenance procedure")
         self.assertGreater(len(variants), 1)
 
@@ -25,6 +27,19 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(filters["machine"], "M-12")
         self.assertEqual(filters["document_type"], "manual")
         self.assertEqual(filters["date"], "2025-01-15")
+
+    def test_date_range_filters(self):
+        filters = extract_filters("Show reports after 2024")
+        self.assertEqual(filters["date"], {"$gte": "2025-01-01"})
+
+        filters = extract_filters("Show reports before 2024")
+        self.assertEqual(filters["date"], {"$lt": "2024-01-01"})
+
+        filters = extract_filters("Show reports between 2022 and 2024")
+        self.assertEqual(
+            filters["date"],
+            {"$gte": "2022-01-01", "$lt": "2025-01-01"},
+        )
 
     def test_extended_document_metadata(self):
         filters = metadata_filters(

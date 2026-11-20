@@ -1,5 +1,5 @@
 import re
-import fitz  # PyMuPDF
+import pymupdf
 import config
 
 
@@ -24,7 +24,7 @@ def extract_pages(path) -> list[dict]:
     as plain text so the existing chunker and retriever can index them safely.
     """
     pages = []
-    with fitz.open(path) as doc:
+    with pymupdf.open(path) as doc:
         for i, page in enumerate(doc):
             text = clean(page.get_text())
             if config.TABLE_EXTRACTION_ENABLED:

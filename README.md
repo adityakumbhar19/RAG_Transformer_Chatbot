@@ -14,8 +14,8 @@ The requested retrieval improvements are now included in the project:
     functional, while further tuning of ranking quality can still improve it.
 - [x] **Semantic reranking:** Reorders retrieved chunks with the
     `cross-encoder/ms-marco-MiniLM-L-6-v2` CrossEncoder model.
-- [x] **Query expansion:** Generates deterministic synonym-based variations
-    while preserving the original question.
+- [x] **Query expansion:** Generates LLM-based variations when
+    `QUERY_EXPANSION_MODE=llm`, with deterministic synonym fallback.
 - [x] **Multi-query retrieval:** Runs expanded queries in parallel, then
     deduplicates and merges their results.
 - [x] **Metadata filtering:** Extracts and applies filters for plant, floor,
@@ -25,13 +25,13 @@ The requested retrieval improvements are now included in the project:
 
 ```text
 User question
-        -> Chroma vector search
-        -> BM25 keyword search
-        -> Reciprocal Rank Fusion
-        -> CrossEncoder reranking
-        -> Best 3 chunks
-        -> Evidence gate
         -> Redis cache lookup
+    -> [cache hit: validated cited answer]
+    -> [cache miss: Chroma + BM25 retrieval]
+    -> Reciprocal Rank Fusion
+    -> CrossEncoder reranking
+    -> Best 3 chunks
+    -> Evidence gate
         -> Local Hugging Face LLM
         -> Cited answer
 ```
@@ -54,11 +54,11 @@ User question
 - **Top chunks:** Only the three highest-ranked chunks are sent as context to
     keep the prompt focused and reduce generation time.
 - **Evidence gate:** Uses the best vector relevance score and
-    `MIN_RELEVANCE_SCORE` to reject unrelated questions before cache lookup or
-    LLM generation.
-- **Redis cache:** Reuses accepted answers quickly. Cache keys include the
-    corpus version and retrieval/model settings, so document or configuration
-    changes do not reuse stale answers.
+    `MIN_RELEVANCE_SCORE` to reject unrelated questions before LLM generation.
+- **Redis cache:** Reuses previously evidence-validated answers before
+    retrieval. Cache keys include the corpus version, metadata filters,
+    retrieval selection, and retrieval/model settings, so document or
+    configuration changes do not reuse stale or incompatible answers.
 - **Local LLM:** Qwen generates the answer on the local machine using only the
     selected PDF context.
 - **Citations:** The prompt requires source file and page citations after
@@ -68,10 +68,13 @@ User question
     cache key so answers from another retrieval combination are not reused.
 - **Query filters:** Questions can extract explicit `plant`, `floor`, and
     `asset type`, `department`, `machine`, `document type`, and `date` values
-    and use them to filter ChromaDB and BM25 results.
-    PDFs must be re-ingested after enabling this metadata stage.
-- **Query expansion:** Common maintenance and equipment terms generate a
-    small set of deterministic synonyms while preserving the original query.
+    and use them to filter ChromaDB and BM25 results. Date expressions such as
+    `after 2024`, `before 2024`, and `between 2022 and 2024` are supported.
+    Existing PDFs are automatically refreshed once when the metadata schema
+    changes.
+- **Query expansion:** The configured answer model can generate a small set of
+    search variations while preserving the original query. If the model is
+    unavailable, Cognis falls back to deterministic technical synonyms.
 - **Multi-query retrieval:** Expanded queries run in parallel, then their
     results are deduplicated and merged before the final context is selected.
 - **OCR and tables:** Image-only pages can use optional Tesseract OCR, and
@@ -98,15 +101,16 @@ a PDF is deleted, its ChromaDB chunks and BM25 entries are refreshed as well.
 
 ### Answering a question
 
-1. ChromaDB retrieves semantic candidates.
-2. BM25 retrieves exact keyword candidates.
-3. Reciprocal Rank Fusion merges both result lists.
-4. The CrossEncoder reranks the merged candidates.
-5. The best three chunks become the model context.
-6. The evidence gate rejects weak or unrelated retrieval results.
-7. Accepted questions use Redis when a valid cached answer exists.
-8. Otherwise, the local Hugging Face model generates a cited answer.
-9. Only successful, evidence-supported answers are cached and saved to chat
+1. Redis checks for an answer bound to the current corpus, filters, and settings.
+2. On a cache hit, the previously validated cited answer is returned immediately.
+3. On a miss, ChromaDB retrieves semantic candidates.
+4. BM25 retrieves exact keyword candidates.
+5. Reciprocal Rank Fusion merges both result lists.
+6. The CrossEncoder reranks the merged candidates.
+7. The best three chunks become the model context.
+8. The evidence gate rejects weak or unrelated retrieval results.
+9. The local Hugging Face model generates a cited answer.
+10. Only successful, evidence-supported answers are cached and saved to chat
      history.
 
 ## Setup
@@ -141,6 +145,19 @@ streamlit run app.py --server.port 8502
 The application supports PDF upload, ingestion progress, multiple chats,
 document deletion, Redis answer caching, and optional Postgres chat history.
 
+## Local login
+
+Cognis requires an account before the chat workspace is shown. Select **Create
+account** on the login screen to create a local email/password account, then
+sign in with those credentials. Passwords are stored as salted PBKDF2 hashes in
+the local `auth.db` SQLite file; plaintext passwords are never saved.
+
+Saved chats are scoped to the signed-in account. This is local application
+authentication, not email ownership verification: it does not send emails or
+confirm that an address belongs to the person registering it. For internet or
+multi-user deployment, put Cognis behind HTTPS and use a production identity
+provider with rate limiting and email verification.
+
 CLI ingestion is also available:
 
 ```bash
@@ -153,6 +170,12 @@ Run retrieval evaluation against a JSONL file:
 ```powershell
 python evaluate.py evaluation/questions.example.jsonl
 ```
+
+Evaluation rows may also include an `answer` or `reference_answer` field. When
+present, the evaluator generates an answer and reports exact match and token
+F1 alongside source hit rate and precision. Use a larger, reviewed dataset of
+real questions, expected sources, and reference answers for production
+benchmarks.
 
 For scanned PDFs, install Tesseract separately and enable OCR with
 `OCR_ENABLED=true`. Optional hosted generation uses `MODEL_PROVIDER=hosted`,
@@ -177,6 +200,7 @@ The main settings are in `config.py`:
 | `RERANK_MODEL` | CrossEncoder model name | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | `QUERY_EXPANSION_ENABLED` | Enable query expansion | `True` |
 | `QUERY_EXPANSION_COUNT` | Maximum expanded queries | `4` |
+| `QUERY_EXPANSION_MODE` | `llm` or `deterministic` expansion | `deterministic` |
 | `MULTI_QUERY_WORKERS` | Parallel retrieval workers | `4` |
 | `LLM_MODEL` | Local answer-generation model | `Qwen/Qwen2.5-1.5B-Instruct` |
 | `MAX_NEW_TOKENS` | Maximum generated answer length | `250` |
@@ -215,11 +239,12 @@ DATABASE_URL
 - `redis_cache.py`: cache keys, corpus versions, settings fingerprints, and
     cached answers.
 - `chat_db.py`: optional Postgres chat persistence.
+- `auth.py`: local account creation, password hashing, and login verification.
 - `config.py`: retrieval, model, cache, database, and chunking settings.
 - `providers.py`: local and OpenAI-compatible generation providers.
 - `connectors.py`: read-only SQL and normalized enterprise records.
 - `tools.py`: allowlisted, timed, read-only tool execution.
-- `evaluate.py`: JSONL retrieval evaluation command.
+- `evaluate.py`: JSONL retrieval and answer-quality evaluation command.
 
 ## Validation
 

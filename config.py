@@ -12,7 +12,7 @@ QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 # Chunking
 CHUNK_SIZE = 800       # characters
 CHUNK_OVERLAP = 100
-TOP_K = 3              # fewer chunks = shorter prompt = faster answer (was 4)
+TOP_K = 6              # retain enough adjacent chunks for tables and worked examples
 # Minimum cosine similarity between a question and its best PDF chunk.
 # Raise this to reject more unrelated questions; lower it for broader matching.
 MIN_RELEVANCE_SCORE = 0.45
@@ -25,13 +25,15 @@ RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 QUERY_EXPANSION_ENABLED = True
 QUERY_EXPANSION_COUNT = 4
 MULTI_QUERY_WORKERS = 4
+QUERY_EXPANSION_MODE = os.getenv("QUERY_EXPANSION_MODE", "deterministic").lower()
+METADATA_SCHEMA_VERSION = "date-ranges-v1"
 
 # Local LLM via Hugging Face Transformers (downloads automatically on first run)
 # ~2GB RAM  -> "Qwen/Qwen2.5-0.5B-Instruct"   (fastest, simplest answers)
 # ~4-8GB RAM -> "Qwen/Qwen2.5-1.5B-Instruct"  (good balance, default)
 # ~8GB+ RAM -> "microsoft/Phi-3-mini-4k-instruct" (better answers, slower)
 LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
-MAX_NEW_TOKENS = 250   # shorter answers generate faster (was 400)
+MAX_NEW_TOKENS = 2500  # allow complete worked examples and multi-step answers
 TEMPERATURE = 0        # 0 = greedy decoding (faster, deterministic); >0 = sampling (slower)
 USE_DYNAMIC_QUANTIZATION = True  # int8 weights on CPU: noticeably faster, small quality loss
 NUM_THREADS = 0        # 0 = use all CPU cores; set a number to cap it

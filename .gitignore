@@ -1,4 +1,41 @@
+# Python environments and packaging output
 venv/
+.venv/
+env/
+.env/
+ENV/
+*.egg-info/
+build/
+dist/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+auth.db
+*.pem
+*.key
+
+# Python and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local RAG data and downloaded model artifacts
 chroma_db/
 data/
-__pycache__/
+*.pdf
+*.sqlite
+*.sqlite3
+.cache/
+.huggingface/
+models/
+
+# Application runtime output and logs
+*.log
+logs/
+.streamlit/secrets.toml

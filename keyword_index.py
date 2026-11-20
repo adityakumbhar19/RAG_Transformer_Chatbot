@@ -38,6 +38,25 @@ def _get_metadata(document: Any) -> dict:
     return metadata if isinstance(metadata, dict) else {}
 
 
+def _matches_filter(actual: Any, expected: Any) -> bool:
+    actual_text = str(actual).casefold()
+    if isinstance(expected, dict):
+        for operator, value in expected.items():
+            expected_text = str(value).casefold()
+            if operator == "$eq" and actual_text != expected_text:
+                return False
+            if operator == "$gte" and actual_text < expected_text:
+                return False
+            if operator == "$gt" and actual_text <= expected_text:
+                return False
+            if operator == "$lte" and actual_text > expected_text:
+                return False
+            if operator == "$lt" and actual_text >= expected_text:
+                return False
+        return True
+    return actual_text == str(expected).casefold()
+
+
 class KeywordIndex:
     """In-memory BM25 index over document chunks."""
 
@@ -73,7 +92,7 @@ class KeywordIndex:
         query: str,
         k: int = 5,
         sources: Optional[set[str]] = None,
-        filters: Optional[dict[str, str]] = None,
+        filters: Optional[dict[str, Any]] = None,
     ) -> list[dict[str, Any]]:
         """Return up to k chunks ranked by descending BM25 score."""
         if self.is_empty or k <= 0 or sources == set():
@@ -93,8 +112,7 @@ class KeywordIndex:
             indices = [
                 i for i in indices
                 if all(
-                    str(_get_metadata(self.documents[i]).get(field, "")).casefold()
-                    == str(value).casefold()
+                    _matches_filter(_get_metadata(self.documents[i]).get(field, ""), value)
                     for field, value in filters.items()
                 )
             ]
