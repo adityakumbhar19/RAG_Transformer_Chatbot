@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     frontend_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # Database
-    database_url: str = "postgresql://postgres:postgres@localhost:5432/omnidoc_ai"
+    database_url: str = "postgresql://postgres:postgres@10.1.2.3:5432/cognis"
 
     # Hosted answer generation
     model_provider: str = "hosted"
