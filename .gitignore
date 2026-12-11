@@ -39,3 +39,6 @@ models/
 *.log
 logs/
 .streamlit/secrets.toml
+
+#frontend node modules
+node_modules/
