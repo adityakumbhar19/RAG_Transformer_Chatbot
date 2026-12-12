@@ -36,7 +36,7 @@ class Settings(BaseSettings):
 
     # Existing RAG storage and retrieval settings
     chroma_path: str = "./chroma_db"
-    chroma_collection: str = "pdfs"
+    chroma_collection: str = "omnidoc_openai_v1"
     pdf_storage_path: str = "./data/pdfs"
     chunk_size: int = 800
     chunk_overlap: int = 100
@@ -59,6 +59,10 @@ class Settings(BaseSettings):
 
     max_upload_size_mb: int = 25
     max_chats_loaded: int = 50
+    ocr_enabled: bool = False
+    ocr_lang: str = "eng"
+    ocr_dpi: int = 180
+    table_extraction_enabled: bool = True
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[3] / ".env",
