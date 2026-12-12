@@ -1,189 +1,102 @@
 
-import logging
-import sys
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
-import psycopg
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-from app.core.config import settings
-from app.rag.embeddings import embed_texts
+from app.rag.chunker import DocumentChunker
+from app.rag.document_parser import PDFDocumentParser
+from app.rag.embeddings import OpenAIEmbeddingService
+from app.rag.keyword_index import UserScopedKeywordIndex
+from app.rag.metadata_extractor import metadata_filters
 from app.rag.vector_store import (
-    delete_document_chunks,
+    get_all_chunks,
     upsert_chunks,
 )
-from app.services.document_storage import get_storage_root
+
+# Temporary in-memory index.
+# A later step will handle rebuilding it after application restarts.
+keyword_index = UserScopedKeywordIndex()
 
 
-logger = logging.getLogger(__name__)
-
-
-# Make the existing root-level parse.py and config.py importable.
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from parse import extract_pages
-
-
-splitter = RecursiveCharacterTextSplitter(
-    chunk_size=settings.chunk_size,
-    chunk_overlap=settings.chunk_overlap,
-    separators=["\n\n", "\n", ". ", " ", ""],
-)
-
-
-def update_document_status(
+def ingest_pdf(
+    path: str | Path,
     document_id: UUID,
     user_id: UUID,
-    new_status: str,
-) -> None:
-    """Update status only when the document belongs to this user."""
+    source: str,
+) -> dict[str, int]:
+    """
+    Parse a PDF, create chunks, generate embeddings and index them.
+    """
 
-    with psycopg.connect(
-        settings.database_url,
-        connect_timeout=5,
-    ) as connection:
-        result = connection.execute(
-            """
-            UPDATE documents
-            SET status = %s,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = %s
-              AND user_id = %s
-            """,
-            (new_status, document_id, user_id),
+    parser = PDFDocumentParser()
+    chunker = DocumentChunker()
+    embedding_service = OpenAIEmbeddingService()
+
+    # 1. Extract page-level text.
+    pages = parser.extract_pages(path)
+
+    if not pages:
+        raise ValueError(
+            "No extractable text found in the PDF. "
+            "The document may be empty, scanned, or unreadable."
         )
 
-        if result.rowcount != 1:
-            raise RuntimeError(
-                "Document not found while updating ingestion status."
-            )
-
-
-def ingest_document(
-    document_id: UUID,
-    user_id: UUID,
-) -> int:
-    """Extract, chunk, embed, and index one user's PDF."""
-
-    # Fetch the stored file path using both IDs.
-    with psycopg.connect(
-        settings.database_url,
-        connect_timeout=5,
-    ) as connection:
-        row = connection.execute(
-            """
-            SELECT storage_key, original_filename
-            FROM documents
-            WHERE id = %s AND user_id = %s
-            """,
-            (document_id, user_id),
-        ).fetchone()
-
-    if row is None:
-        raise FileNotFoundError("Document not found.")
-
-    storage_key, original_filename = row
-
-    storage_root = get_storage_root()
-    pdf_path = (storage_root / storage_key).resolve()
-
-    if not pdf_path.is_relative_to(storage_root):
-        raise RuntimeError("Invalid document storage path.")
-
-    if not pdf_path.is_file():
-        raise FileNotFoundError("Stored PDF file does not exist.")
-
-    # 1. Extract text page by page using the existing parser.
-    pages = extract_pages(pdf_path)
-
-    # 2. Split text while preserving the page number of each chunk.
-    chunks: list[str] = []
-    chunk_pages: list[int] = []
-
-    for page in pages:
-        page_chunks = splitter.split_text(page["text"])
-
-        for chunk in page_chunks:
-            if chunk.strip():
-                chunks.append(chunk)
-                chunk_pages.append(page["page"])
+    # 2. Create chunks with ownership metadata.
+    chunks = chunker.chunk_pages(
+        pages=pages,
+        document_id=document_id,
+        user_id=user_id,
+        source=source,
+    )
 
     if not chunks:
-        raise ValueError(
-            "No extractable text found in this PDF. "
-            "It may require OCR."
+        raise ValueError("No text chunks were generated from the PDF.")
+
+    # 3. Extract page-level metadata.
+    page_metadata: dict[int, dict[str, Any]] = {
+        page["page"]: metadata_filters(page["text"])
+        for page in pages
+    }
+
+    for chunk in chunks:
+        page_number = chunk["metadata"]["page"]
+        extracted_metadata = page_metadata.get(page_number, {})
+
+        safe_metadata = {
+            key: value
+            for key, value in extracted_metadata.items()
+            if isinstance(value, (str, int, float, bool))
+        }
+
+        chunk["metadata"].update(safe_metadata)
+
+    # 4. Generate embeddings.
+    texts = [chunk["text"] for chunk in chunks]
+    embeddings = embedding_service.embed_texts(texts)
+
+    if len(embeddings) != len(chunks):
+        raise RuntimeError(
+            "Embedding count does not match generated chunk count."
         )
 
-    # 3. Generate OpenAI embeddings.
-    embeddings = embed_texts(chunks)
-
-    # 4. Replace any previous vectors for this document.
-    delete_document_chunks(document_id)
-
-    # 5. Store chunks with user and document ownership metadata.
-    stored_count = upsert_chunks(
-        user_id=user_id,
-        document_id=document_id,
-        source=original_filename,
+    # 5. Store chunks in ChromaDB.
+    indexed_count = upsert_chunks(
         chunks=chunks,
-        pages=chunk_pages,
         embeddings=embeddings,
     )
 
-    return stored_count
+   
+    # 6. Rebuild the BM25 index for this user only.
+    user_chunks = get_all_chunks(user_id=user_id)
 
+    keyword_index.build(
+        user_id=str(user_id),
+        documents=user_chunks,
+    )
 
-def ingest_document_task(
-    document_id: UUID,
-    user_id: UUID,
-) -> None:
-    """Background task wrapper that updates document status."""
-
-    try:
-        update_document_status(
-            document_id,
-            user_id,
-            "processing",
-        )
-
-        chunk_count = ingest_document(
-            document_id,
-            user_id,
-        )
-
-        if chunk_count <= 0:
-            raise ValueError("No chunks were indexed.")
-
-        update_document_status(
-            document_id,
-            user_id,
-            "indexed",
-        )
-
-        logger.info(
-            "Document %s indexed successfully with %s chunks.",
-            document_id,
-            chunk_count,
-        )
-
-    except Exception:
-        logger.exception(
-            "Document ingestion failed: %s",
-            document_id,
-        )
-
-        try:
-            update_document_status(
-                document_id,
-                user_id,
-                "failed",
-            )
-        except Exception:
-            logger.exception(
-                "Could not update failed status for document %s.",
-                document_id,
-            )
+    return {
+        "pages_processed": len(pages),
+        "chunks_created": len(chunks),
+        "chunks_indexed": indexed_count,
+        "keyword_chunks_indexed": len(user_chunks),
+    }

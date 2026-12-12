@@ -102,3 +102,115 @@ def delete_document_chunks(
         collection.delete(ids=ids)
 
     return len(ids)
+
+def get_all_chunks(
+    user_id: UUID | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Retrieve all indexed chunks from ChromaDB.
+
+    If user_id is provided, retrieve only that user's chunks.
+    """
+
+    collection = get_chroma_collection()
+
+    query_args = {
+        "include": ["documents", "metadatas"],
+    }
+
+    if user_id is not None:
+        query_args["where"] = {
+            "user_id": str(user_id),
+        }
+
+    results = collection.get(**query_args)
+
+    documents = results.get("documents") or []
+    metadatas = results.get("metadatas") or []
+
+    chunks = []
+
+    for text, metadata in zip(documents, metadatas):
+        if not text or not metadata:
+            continue
+
+        chunks.append({
+            "text": text,
+            "metadata": metadata,
+        })
+
+    return chunks
+
+
+def search_similar_chunks(
+    query_embedding: list[float],
+    user_id: UUID,
+    top_k: int = 6,
+    filters: dict[str, Any] | None = None,
+    sources: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Perform user-scoped semantic search with optional filters."""
+
+    if not query_embedding:
+        raise ValueError("Query embedding cannot be empty.")
+
+    if top_k <= 0:
+        raise ValueError("top_k must be greater than zero.")
+
+    conditions: list[dict[str, Any]] = [
+        {"user_id": str(user_id)}
+    ]
+
+    if filters:
+        for key, value in filters.items():
+            if value is not None:
+                conditions.append({key: value})
+
+    if sources is not None:
+        if not sources:
+            return []
+
+        conditions.append({"source": {"$in": list(sources)}})
+
+    where = (
+        conditions[0]
+        if len(conditions) == 1
+        else {"$and": conditions}
+    )
+
+    collection = get_chroma_collection()
+
+    results = collection.query(
+        query_embeddings=[query_embedding],
+        n_results=top_k,
+        where=where,
+        include=["documents", "metadatas", "distances"],
+    )
+
+    documents = results.get("documents") or [[]]
+    metadatas = results.get("metadatas") or [[]]
+    distances = results.get("distances") or [[]]
+
+    hits = []
+
+    for document, metadata, distance in zip(
+        documents[0],
+        metadatas[0],
+        distances[0],
+    ):
+        if not document or not metadata:
+            continue
+
+        hits.append({
+            "text": document,
+            "metadata": metadata,
+            "source": metadata.get("source"),
+            "page": metadata.get("page"),
+            "distance": distance,
+            "semantic_score": 1.0 - distance,
+            "retrieval_sources": ["vector"],
+        })
+
+    return hits
+
+

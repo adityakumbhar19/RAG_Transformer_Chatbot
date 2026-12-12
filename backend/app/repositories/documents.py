@@ -128,3 +128,34 @@ def _document_to_dict(row) -> dict:
         "status": row[5],
         "created_at": row[6],
     }
+
+def update_document_status(
+    connection: Connection,
+    document_id: UUID,
+    user_id: UUID,
+    new_status: str,
+) -> bool:
+    """Update the status of a document owned by the specified user."""
+
+    allowed_statuses = {
+        "uploaded",
+        "processing",
+        "indexed",
+        "failed",
+    }
+
+    if new_status not in allowed_statuses:
+        raise ValueError(f"Invalid document status: {new_status}")
+
+    row = connection.execute(
+        """
+        UPDATE documents
+        SET status = %s,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND user_id = %s
+        RETURNING id
+        """,
+        (new_status, document_id, user_id),
+    ).fetchone()
+
+    return row is not None
